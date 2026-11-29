@@ -1,0 +1,28 @@
+# Keil build output and user interface state
+**/Objects/
+**/Listings/
+**/DebugConfig/
+*.uvguix
+*.uvguix.*
+*.bak
+*.dep
+*.crf
+*.o
+*.d
+*.axf
+*.hex
+*.bin
+*.map
+*.lst
+*.lnp
+*.htm
+*.build_log.htm
+JLinkLog.txt
+
+# EIDE / local editor state
+**/.eide/log
+**/.eide.usr.ctx.json
+**/build/
+**/bin/
+**/obj/
+**/out/
