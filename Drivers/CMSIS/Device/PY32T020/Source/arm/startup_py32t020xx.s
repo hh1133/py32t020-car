@@ -10,7 +10,7 @@
 ;*            calls main()).
 ;*          After Reset the CortexM0+ processor is in Thread mode,
 ;*          priority is Privileged, and the Stack is set to Main.
-;******************************************************************************  
+;******************************************************************************
 ;* @attention
 ;*
 ;* <h2><center>&copy; Copyright (c) 2023 Puya Semiconductor Co.
@@ -32,7 +32,7 @@
 ;* License. You may obtain a copy of the License at:
 ;*                        opensource.org/licenses/BSD-3-Clause
 ;*
-;****************************************************************************** 
+;******************************************************************************
 ;* <<< Use Configuration Wizard in Context Menu >>>
 
 ; Amount of memory (in bytes) allocated for Stack
