@@ -344,7 +344,7 @@
                             <MiscControls></MiscControls>
                             <Define>PY32T020x6,USE_HAL_DRIVER</Define>
                             <Undefine></Undefine>
-                            <IncludePath>../Core/INC;../Drivers/CMSIS/Include;../Drivers/PY32T020_HAL_Driver/Inc;../Drivers/CMSIS/Device/PY32T020/Include;../Drivers/Touch_Lib</IncludePath> <!--ide.cjs includePaths-->
+                            <IncludePath>../Core/INC;../Core/App;../Drivers/CMSIS/Include;../Drivers/PY32T020_HAL_Driver/Inc;../Drivers/CMSIS/Device/PY32T020/Include;../Drivers/Touch_Lib</IncludePath> <!--ide.cjs includePaths-->
                         </VariousControls>
                     </Cads>
                     <Aads>
@@ -437,6 +437,16 @@
                             <FileName>py32t020_hal_msp.c</FileName>
                             <FileType>1</FileType>
                             <FilePath>../Core/SRC/py32t020_hal_msp.c</FilePath>
+                        </File>
+                    </Files>
+                </Group>
+                <Group>
+                    <GroupName>Application/User/App</GroupName>
+                    <Files>
+                        <File>
+                            <FileName>motor.c</FileName>
+                            <FileType>1</FileType>
+                            <FilePath>../Core/App/motor.c</FilePath>
                         </File>
                     </Files>
                 </Group>

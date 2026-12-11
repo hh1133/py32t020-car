@@ -39,7 +39,7 @@
 #include "adc.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "motor.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -73,7 +73,35 @@
 /* USER CODE END ExternalFunctions */
 
 /* USER CODE BEGIN 0 */
+/* 架空后再上电。顺序：前进、停、后退、停、左转、停、右转、停。
+ * 方向已经确认，默认关掉。要再测时改成 1。 */
+#define MOTOR_SELFTEST  0
 
+static void Motor_SelfTest(void)
+{
+  const int16_t speed = 500;
+
+  HAL_Delay(1500U);
+
+  Motor_Set(speed, speed);
+  HAL_Delay(1000U);
+  Motor_Stop();
+  HAL_Delay(400U);
+
+  Motor_Set((int16_t)(-speed), (int16_t)(-speed));
+  HAL_Delay(1000U);
+  Motor_Stop();
+  HAL_Delay(400U);
+
+  Motor_Set((int16_t)(-speed / 2), (int16_t)(speed / 2));
+  HAL_Delay(1000U);
+  Motor_Stop();
+  HAL_Delay(400U);
+
+  Motor_Set((int16_t)(speed / 2), (int16_t)(-speed / 2));
+  HAL_Delay(1000U);
+  Motor_Stop();
+}
 /* USER CODE END 0 */
 
 /**
@@ -107,7 +135,10 @@ int main(void)
   Studio_UART3_Init();
   Studio_ADC1_Init();
   /* USER CODE BEGIN 2 */
-
+  Motor_Init();
+#if MOTOR_SELFTEST
+  Motor_SelfTest();
+#endif
   /* USER CODE END 2 */
 
   /* Infinite loop */
