@@ -33,7 +33,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "uart.h"
 /* USER CODE BEGIN Includes */
-
+#include "voice.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -82,7 +82,8 @@ void Studio_UART2_Init(void)
   /* USER CODE END Studio_UART2_Init 0 */
 
   huart2.Instance = UART2;
-  huart2.Init.BaudRate = 115200;
+  /* ASR-PRO 语音模块固定 9600 8N1。 */
+  huart2.Init.BaudRate = 9600;
   huart2.Init.WordLength = UART_WORDLENGTH_8B;
   huart2.Init.Parity = UART_PARITY_NONE;
   huart2.Init.StopBits = UART_STOPBITS_1;
@@ -227,5 +228,19 @@ void HAL_UART_MspDeInit(UART_HandleTypeDef* huart)
 /* USER CODE END 0 */
 
 /* USER CODE BEGIN 1 */
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+  if (huart->Instance == UART2)
+  {
+    Voice_RxIsr();
+  }
+}
 
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+  if (huart->Instance == UART2)
+  {
+    Voice_ErrIsr();
+  }
+}
 /* USER CODE END 1 */

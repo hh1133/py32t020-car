@@ -9,13 +9,34 @@
  *   右轮 PWM = PA5 / TIM1_CH2，方向 RIN1 = PA7，RIN2 = PB3
  *   STBY 在板上接 3.3V，程序不用管
  *
- * 转速是千分比，-1000 ~ +1000。
- * 正值前进，负值后退，0 为滑行。
+ * 转速是千分比，-1000 ~ +1000：
+ *   正值 = 逻辑前进，负值 = 逻辑后退，0 = 滑行。
+ *
+ * 这台车的右电机 BO1/BO2 实物是反的（2026-12-11 实测：
+ * 两轮同给正速度时右轮向后）。下面的宏在软件里翻右轮方向，
+ * 不要删，否则“前进”会变成原地打转。
  */
 
+#define MOTOR_PWM_FULL       2400U
+#define MOTOR_SPEED_MAX      1000
+#define MOTOR_RIGHT_INVERT   1
+#define MOTOR_BRAKE_HOLD_MS  120U
+
 void Motor_Init(void);
+
+/* 左右轮独立给逻辑速度，正值前进。 */
 void Motor_Set(int16_t left, int16_t right);
+
+/* 差速辅助：speed 为前进速度，turn > 0 向右偏，turn < 0 向左偏。 */
+void Motor_Drive(int16_t speed, int16_t turn);
+
+/* 滑行停车：方向脚全低，PWM=0。 */
 void Motor_Stop(void);
+
+/* 短路刹车：IN1=IN2=1，PWM=0；MOTOR_BRAKE_HOLD_MS 后由 Motor_Update 释放。 */
 void Motor_Brake(void);
+
+/* 每 5~10ms 调一次，负责释放超时刹车。 */
+void Motor_Update(void);
 
 #endif

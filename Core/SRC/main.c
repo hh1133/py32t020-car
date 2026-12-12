@@ -40,6 +40,9 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "motor.h"
+#include "line.h"
+#include "voice.h"
+#include "mode.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -77,6 +80,7 @@
  * 方向已经确认，默认关掉。要再测时改成 1。 */
 #define MOTOR_SELFTEST  0
 
+#if MOTOR_SELFTEST
 static void Motor_SelfTest(void)
 {
   const int16_t speed = 500;
@@ -102,6 +106,7 @@ static void Motor_SelfTest(void)
   HAL_Delay(1000U);
   Motor_Stop();
 }
+#endif
 /* USER CODE END 0 */
 
 /**
@@ -136,6 +141,9 @@ int main(void)
   Studio_ADC1_Init();
   /* USER CODE BEGIN 2 */
   Motor_Init();
+  Line_Init();
+  Voice_Init();
+  Mode_Init();
 #if MOTOR_SELFTEST
   Motor_SelfTest();
 #endif
@@ -147,6 +155,24 @@ int main(void)
   {
     /* USER CODE END WHILE */
     /* USER CODE BEGIN 3 */
+    Voice_Id_t id;
+    uint32_t now = HAL_GetTick();
+    static uint32_t tick_ctrl = 0U;
+
+    /* 语音命令随时收，不等到控制节拍。 */
+    while (Voice_Pop(&id) != 0U)
+    {
+      Mode_HandleVoice(id);
+    }
+
+    /* 10ms：模式调度、循迹采样、刹车超时释放。 */
+    if ((now - tick_ctrl) >= 10U)
+    {
+      tick_ctrl = now;
+      Mode_Update();
+      Line_Update();
+      Motor_Update();
+    }
   }
   /* USER CODE END 3 */
 }
