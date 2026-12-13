@@ -33,12 +33,15 @@ static int8_t s_error;
 static line_state_t s_state;
 
 static uint8_t s_running;
-static uint8_t s_waiting;
+static uint8_t s_lost_active;
 static uint8_t s_recover;
 static uint8_t s_recover_center_count;
+static int8_t s_curve_side;
+static uint8_t s_curve_count;
+static int16_t s_last_speed;
+static uint32_t s_lost_since;
 static uint32_t s_recover_start;
 static int16_t s_turn;
-static uint32_t s_tick_lost;
 
 static GPIO_TypeDef *line_port(uint8_t i)
 {
@@ -178,31 +181,41 @@ void Line_Init(void)
   s_error = 0;
   s_state = LINE_LOST;
   s_running = 0U;
-  s_waiting = 0U;
+  s_lost_active = 0U;
   s_recover = 0U;
   s_recover_center_count = 0U;
+  s_curve_side = 0;
+  s_curve_count = 0U;
+  s_last_speed = LINE_SPEED_STRAIGHT;
+  s_lost_since = 0U;
   s_recover_start = 0U;
   s_turn = 0;
-  s_tick_lost = HAL_GetTick();
 }
 
 void Line_Start(void)
 {
   s_running = 1U;
-  s_waiting = 0U;
+  s_lost_active = 0U;
   s_recover = 0U;
   s_recover_center_count = 0U;
+  s_curve_side = 0;
+  s_curve_count = 0U;
+  s_last_speed = LINE_SPEED_STRAIGHT;
+  s_lost_since = 0U;
   s_turn = 0;
-  s_tick_lost = HAL_GetTick();
   Motor_Stop();
 }
 
 void Line_Stop(void)
 {
   s_running = 0U;
-  s_waiting = 0U;
+  s_lost_active = 0U;
   s_recover = 0U;
   s_recover_center_count = 0U;
+  s_curve_side = 0;
+  s_curve_count = 0U;
+  s_last_speed = LINE_SPEED_STRAIGHT;
+  s_lost_since = 0U;
   s_turn = 0;
   Motor_Stop();
 }
@@ -215,6 +228,8 @@ void Line_Update(void)
   int16_t turn = 0;
   int16_t speed = LINE_SPEED_STRAIGHT;
   int16_t max_turn;
+  int16_t hold_speed;
+  int16_t hold_turn;
   uint32_t now;
 
   if (now_mask == s_candidate)
@@ -239,142 +254,243 @@ void Line_Update(void)
   s_state = line_state_from_mask(s_mask);
   now = HAL_GetTick();
 
+  if (s_state == LINE_LOST)
+  {
+    s_curve_side = 0;
+    s_curve_count = 0U;
+  }
+
   if (s_running == 0U)
   {
     return;
   }
 
-  /* 等待状态：看到线后不要直接恢复巡航，而是先进入低速强转。 */
-  if (s_waiting != 0U)
+  if (s_state != LINE_LOST)
   {
-    if (s_state == LINE_LOST)
+    s_lost_since = 0U;
+
+    if (s_lost_active != 0U)
     {
-      Motor_Stop();
-      return;
+      s_lost_active = 0U;
+      s_recover = 1U;
+      s_recover_start = now;
+      s_recover_center_count = 0U;
+    }
+  }
+  else
+  {
+    /*
+     * 四灯全灭：前 80ms 先保持最后一次正常动作（忽略瞬间盲区）；
+     * 超过 80ms 仍全白，继续保持最后正常的速度和转向量；
+     * 速度上限 260，turn 按比例缩放，避免急弯被换成很弱的小试探。
+     */
+    s_recover = 0U;
+    s_recover_center_count = 0U;
+
+    if (s_lost_active == 0U)
+    {
+      if (s_lost_since == 0U)
+      {
+        s_lost_since = now;
+        if (s_lost_since == 0U)
+        {
+          s_lost_since = 1U;
+        }
+      }
+
+      if ((uint32_t)(now - s_lost_since) < LINE_LOST_IGNORE_MS)
+      {
+        Motor_Drive(s_last_speed, s_turn);
+        return;
+      }
+
+      s_lost_active = 1U;
     }
 
-    s_waiting = 0U;
-    s_recover = 1U;
-    s_recover_start = now;
-    s_recover_center_count = 0U;
-    s_tick_lost = now;
+    hold_speed = s_last_speed;
+    hold_turn = s_turn;
+    if (hold_speed > LINE_LOST_MAX_SPEED)
+    {
+      /* 降速时按比例缩 turn，保持原来的转弯曲率。 */
+      hold_turn = (int16_t)(((int32_t)hold_turn * LINE_LOST_MAX_SPEED) /
+                            hold_speed);
+      hold_speed = LINE_LOST_MAX_SPEED;
+    }
+
+    /* 丢线后没有反馈，适当放大最后一次转向，避免小试探找不到线。 */
+    hold_turn = (int16_t)(((int32_t)hold_turn * LINE_LOST_TURN_GAIN) / 100);
+    if ((hold_turn > 0) && (hold_turn < LINE_LOST_MIN_TURN))
+    {
+      hold_turn = LINE_LOST_MIN_TURN;
+    }
+    else if ((hold_turn < 0) && (hold_turn > -LINE_LOST_MIN_TURN))
+    {
+      hold_turn = (int16_t)(-LINE_LOST_MIN_TURN);
+    }
+
+    max_turn = (int16_t)(hold_speed - LINE_MIN_WHEEL_SPEED);
+    if (max_turn < 0)
+    {
+      max_turn = 0;
+    }
+    if (hold_turn > max_turn)
+    {
+      hold_turn = max_turn;
+    }
+    else if (hold_turn < -max_turn)
+    {
+      hold_turn = (int16_t)(-max_turn);
+    }
+
+    Motor_Drive(hold_speed, hold_turn);
+    return;
   }
 
   /*
    * RECOVER：
    *   速度 180，按当前灯位给 ±100 的强转向。
    *   先把车头带回黑线，连续 3 次接近居中后才恢复正常速度。
-   *   恢复中再次丢线 -> 停车等待；超过 400ms 仍未居中 -> 停车等待。
+   *   超时后直接回正常控制；丢线会走上面的持续低速保持。
    */
   if (s_recover != 0U)
   {
-    if (s_state == LINE_LOST)
-    {
-      s_recover = 0U;
-      s_waiting = 1U;
-      s_turn = 0;
-      Motor_Stop();
-      return;
-    }
-
     if ((uint32_t)(now - s_recover_start) >= LINE_RECOVER_MAX_MS)
     {
       s_recover = 0U;
-      s_waiting = 1U;
-      s_turn = 0;
-      Motor_Stop();
-      return;
-    }
-
-    s_tick_lost = now;
-
-    if (s_state == LINE_FULL)
-    {
       s_recover_center_count = 0U;
-      Motor_Drive(LINE_RECOVER_SPEED, 0);
-      return;
-    }
-
-    if (s_error > 0)
-    {
-      turn = LINE_RECOVER_TURN;
-    }
-    else if (s_error < 0)
-    {
-      turn = (int16_t)(-LINE_RECOVER_TURN);
     }
     else
     {
-      turn = 0;
-    }
-
-    max_turn = (int16_t)(LINE_RECOVER_SPEED - LINE_MIN_WHEEL_SPEED);
-    if (max_turn < 0)
-    {
-      max_turn = 0;
-    }
-    if (turn > max_turn)
-    {
-      turn = max_turn;
-    }
-    else if (turn < -max_turn)
-    {
-      turn = (int16_t)(-max_turn);
-    }
-
-    s_turn = turn;
-    Motor_Drive(LINE_RECOVER_SPEED, turn);
-
-    mag = (s_error < 0) ? (int8_t)(-s_error) : s_error;
-    if (mag <= 10)
-    {
-      if (s_recover_center_count < 0xFFU)
+      if (s_state == LINE_FULL)
       {
-        s_recover_center_count++;
+        s_recover_center_count = 0U;
+        s_turn = 0;
+        s_last_speed = LINE_RECOVER_SPEED;
+        Motor_Drive(LINE_RECOVER_SPEED, 0);
+        return;
       }
-    }
-    else
-    {
-      s_recover_center_count = 0U;
-    }
 
-    if (s_recover_center_count >= LINE_RECOVER_CENTER_SAMPLES)
-    {
-      s_recover = 0U;
-      s_recover_center_count = 0U;
-      s_tick_lost = now;
-    }
-    return;
-  }
+      if (s_error > 0)
+      {
+        turn = LINE_RECOVER_TURN;
+      }
+      else if (s_error < 0)
+      {
+        turn = (int16_t)(-LINE_RECOVER_TURN);
+      }
+      else
+      {
+        turn = 0;
+      }
 
-  if (s_state != LINE_LOST)
-  {
-    s_tick_lost = now;
+      max_turn = (int16_t)(LINE_RECOVER_SPEED - LINE_MIN_WHEEL_SPEED);
+      if (max_turn < 0)
+      {
+        max_turn = 0;
+      }
+      if (turn > max_turn)
+      {
+        turn = max_turn;
+      }
+      else if (turn < -max_turn)
+      {
+        turn = (int16_t)(-max_turn);
+      }
+
+      s_turn = turn;
+      s_last_speed = LINE_RECOVER_SPEED;
+      Motor_Drive(LINE_RECOVER_SPEED, turn);
+
+      mag = (s_error < 0) ? (int8_t)(-s_error) : s_error;
+      if (mag <= 10)
+      {
+        if (s_recover_center_count < 0xFFU)
+        {
+          s_recover_center_count++;
+        }
+      }
+      else
+      {
+        s_recover_center_count = 0U;
+      }
+
+      if (s_recover_center_count >= LINE_RECOVER_CENTER_SAMPLES)
+      {
+        s_recover = 0U;
+        s_recover_center_count = 0U;
+      }
+      return;
+    }
   }
 
   switch (s_state)
   {
     case LINE_LOST:
-      if ((uint32_t)(now - s_tick_lost) >= LINE_LOST_HOLD_MS)
-      {
-        /* 停车等待，但不解除循迹模式；线一回来先进 RECOVER。 */
-        s_waiting = 1U;
-        s_recover = 0U;
-        s_turn = 0;
-        Motor_Stop();
-        return;
-      }
-      turn = s_turn;
-      Motor_Drive(LINE_SEARCH_SPEED, turn);
+      /* 不会到这里；全白已在上面 return。 */
+      Motor_Stop();
       return;
 
     case LINE_FULL:
       s_turn = 0;
+      s_last_speed = LINE_CROSS_SPEED;
       Motor_Drive(LINE_CROSS_SPEED, 0);
       return;
 
     default:
       turn = line_turn_from_error(s_error);
+
+      /*
+       * 只看 |error| >= 20 的持续弯道：
+       * 直道上 ±10 的轻微摆动不触发，避免直道变得更硬。
+       */
+      if (s_error >= 20)
+      {
+        if (s_curve_side > 0)
+        {
+          if (s_curve_count < 0xFFU)
+          {
+            s_curve_count++;
+          }
+        }
+        else
+        {
+          s_curve_side = 1;
+          s_curve_count = 1U;
+        }
+      }
+      else if (s_error <= -20)
+      {
+        if (s_curve_side < 0)
+        {
+          if (s_curve_count < 0xFFU)
+          {
+            s_curve_count++;
+          }
+        }
+        else
+        {
+          s_curve_side = -1;
+          s_curve_count = 1U;
+        }
+      }
+      else
+      {
+        s_curve_side = 0;
+        s_curve_count = 0U;
+      }
+
+      if ((s_curve_side != 0) &&
+          (s_curve_count >= LINE_CURVE_CONFIRM))
+      {
+        if (s_curve_side > 0)
+        {
+          turn += LINE_CURVE_BOOST;
+        }
+        else
+        {
+          turn -= LINE_CURVE_BOOST;
+        }
+      }
 
       mag = (s_error < 0) ? (int8_t)(-s_error) : s_error;
       level = (uint8_t)(mag / 10);
@@ -404,6 +520,7 @@ void Line_Update(void)
       }
 
       s_turn = turn;
+      s_last_speed = speed;
       Motor_Drive(speed, s_turn);
       return;
   }
