@@ -89,8 +89,17 @@
  */
 #define LINE_LOST_IGNORE_MS   80U
 #define LINE_LOST_MAX_SPEED   260
-#define LINE_LOST_TURN_GAIN   150
-#define LINE_LOST_MIN_TURN    100
+#define LINE_LOST_TURN_GAIN   180
+#define LINE_LOST_MIN_TURN    120
+
+/*
+ * TODO（实车调优）：
+ * 当前 180% / 最小 120 已能完整跑圈，后续可以继续尝试：
+ *   1) 把丢灯保持的转向再加大，例如 gain 200、min 130；
+ *   2) 或整体提高 LINE_SPEED_STRAIGHT / SMALL / MID / LARGE；
+ * 观察是否更流畅、过弯是否更稳。前提是仍能完整跑圈。
+ * 如果转过头或开始画小圈，回退到 165/110 或 180/120。
+ */
 
 /*
  * 丢线等待后重新看到黑线的恢复阶段：
