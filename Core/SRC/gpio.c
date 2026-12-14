@@ -85,6 +85,7 @@ void Studio_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
   __HAL_RCC_GPIOF_CLK_ENABLE();
 
+  /* PA11 是超声波 TRIG；其余三个是 TB6612 方向脚。 */
   HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4|GPIO_PIN_6|GPIO_PIN_7|GPIO_PIN_11, GPIO_PIN_RESET);
   GPIO_InitStruct.Pin = GPIO_PIN_4|GPIO_PIN_6|GPIO_PIN_7|GPIO_PIN_11;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
@@ -99,14 +100,15 @@ void Studio_GPIO_Init(void)
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
   /*
-   * 超声波/测速下一步再接。现在先做成下拉输入：
-   * 模块拔掉时不会浮空，也不会触发 EXTI 中断风暴。
+   * PA12 = 超声波 ECHO，先做下拉输入。
+   * 超声波由主循环轮询测宽，不使用 EXTI。
    */
   GPIO_InitStruct.Pin = GPIO_PIN_12;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_PULLDOWN;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
+  /* PA13 = SPEED_R 测速输入，下一步接测速时再启用中断。 */
   GPIO_InitStruct.Pin = GPIO_PIN_13;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_PULLDOWN;
@@ -118,6 +120,7 @@ void Studio_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_PULLUP;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
+  /* PB2 = SPEED_L 测速输入，下一步接测速时再启用中断。 */
   GPIO_InitStruct.Pin = GPIO_PIN_2;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_PULLDOWN;
@@ -137,7 +140,7 @@ void Studio_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOF, &GPIO_InitStruct);
 
-  /* 超声波/测速的 EXTI 先不打开，下一步再启用。 */
+  /* 测速的 EXTI 先不打开，下一步再启用。 */
 
   /* USER CODE BEGIN Studio_GPIO_Init 1 */
 

@@ -455,6 +455,11 @@
               <FileType>1</FileType>
               <FilePath>../Core/App/mode.c</FilePath>
             </File>
+            <File>
+              <FileName>ultrasonic.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/App/ultrasonic.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

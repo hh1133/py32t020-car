@@ -30,8 +30,8 @@ typedef enum
   VOICE_FASTER      = 0x07,  /* 加速 */
   VOICE_SLOWER      = 0x08,  /* 减速 */
   VOICE_SPEED_RESET = 0x09,  /* 正常速度 */
-  VOICE_AVOID_ON    = 0x0A,  /* 开启避障（下一步） */
-  VOICE_AVOID_OFF   = 0x0B,  /* 关闭避障（下一步） */
+  VOICE_AVOID_ON    = 0x0A,  /* 开启超声波避障 */
+  VOICE_AVOID_OFF   = 0x0B,  /* 关闭超声波避障 */
   VOICE_SPEED_ON    = 0x0C,  /* 开始测速（下一步） */
   VOICE_SPEED_OFF   = 0x0D,  /* 关闭测速（下一步） */
   VOICE_ID_INVALID  = 0xFF

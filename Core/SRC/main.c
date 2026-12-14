@@ -43,6 +43,7 @@
 #include "line.h"
 #include "voice.h"
 #include "mode.h"
+#include "ultrasonic.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -67,7 +68,9 @@
 
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN PFP */
-
+static uint16_t Debug_PutText(char *buf, uint16_t pos, const char *text);
+static uint16_t Debug_PutU16(char *buf, uint16_t pos, uint16_t value);
+static void Debug_SendStatus(void);
 /* USER CODE END PFP */
 
 /* External functions --------------------------------------------------------*/
@@ -158,6 +161,16 @@ int main(void)
     Voice_Id_t id;
     uint32_t now = HAL_GetTick();
     static uint32_t tick_ctrl = 0U;
+    static uint32_t tick_debug = 0U;
+
+    /* 超声波测量靠主循环高频轮询 ECHO，不能只放在 10ms 任务里。 */
+    Ultrasonic_Update();
+    HAL_GPIO_WritePin(
+      GPIOF, GPIO_PIN_5,
+      ((Mode_IsAvoidEnabled() != 0U) &&
+       (Ultrasonic_IsValid() != 0U) &&
+       (Ultrasonic_GetDistanceMm() <= MODE_AVOID_TRIGGER_MM))
+        ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
     /* 语音命令随时收，不等到控制节拍。 */
     while (Voice_Pop(&id) != 0U)
@@ -173,11 +186,83 @@ int main(void)
       Line_Update();
       Motor_Update();
     }
+
+    /* UART3 接蓝牙/串口，非阻塞打印距离，方便先校准测距和舵机。 */
+    if ((now - tick_debug) >= 250U)
+    {
+      tick_debug = now;
+      Debug_SendStatus();
+    }
   }
   /* USER CODE END 3 */
 }
 
 /* USER CODE BEGIN 4 */
+static uint16_t Debug_PutText(char *buf, uint16_t pos, const char *text)
+{
+  while (*text != '\0')
+  {
+    buf[pos++] = *text++;
+  }
+  return pos;
+}
+
+static uint16_t Debug_PutU16(char *buf, uint16_t pos, uint16_t value)
+{
+  char tmp[5];
+  uint8_t n = 0U;
+
+  if (value == 0U)
+  {
+    buf[pos++] = '0';
+    return pos;
+  }
+
+  while ((value > 0U) && (n < 5U))
+  {
+    tmp[n++] = (char)('0' + (value % 10U));
+    value = (uint16_t)(value / 10U);
+  }
+  while (n > 0U)
+  {
+    buf[pos++] = tmp[--n];
+  }
+  return pos;
+}
+
+static void Debug_SendStatus(void)
+{
+  static char s_buf[64];
+  uint16_t n = 0U;
+
+  if (huart3.gState != HAL_UART_STATE_READY)
+  {
+    return;
+  }
+
+  n = Debug_PutText(s_buf, n, "us f=");
+  n = Debug_PutU16(s_buf, n, Ultrasonic_GetDistanceMm());
+  n = Debug_PutText(s_buf, n, " n=");
+  n = Debug_PutU16(s_buf, n, (uint16_t)Ultrasonic_GetSampleCount());
+  n = Debug_PutText(s_buf, n, " l=");
+  n = Debug_PutU16(s_buf, n, Mode_GetAvoidLeftMm());
+  n = Debug_PutText(s_buf, n, " r=");
+  n = Debug_PutU16(s_buf, n, Mode_GetAvoidRightMm());
+  n = Debug_PutText(s_buf, n, " m=");
+  n = Debug_PutU16(s_buf, n, (uint16_t)Mode_Get());
+  n = Debug_PutText(s_buf, n, " a=");
+  n = Debug_PutU16(s_buf, n, (uint16_t)Mode_GetAvoidState());
+  n = Debug_PutText(s_buf, n, " e=");
+  n = Debug_PutU16(s_buf, n, (uint16_t)Mode_IsAvoidEnabled());
+  n = Debug_PutText(s_buf, n, " v=");
+  n = Debug_PutU16(s_buf, n, (uint16_t)Servo_GetAngle());
+  n = Debug_PutText(s_buf, n, " ok=");
+  n = Debug_PutU16(s_buf, n, (uint16_t)Ultrasonic_IsValid());
+  s_buf[n++] = '\r';
+  s_buf[n++] = '\n';
+
+  (void)HAL_UART_Transmit_IT(&huart3, (uint8_t *)s_buf, n);
+}
 
 /* USER CODE END 4 */
 
