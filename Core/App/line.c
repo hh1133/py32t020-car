@@ -48,21 +48,6 @@ static GPIO_TypeDef *line_port(uint8_t i)
   return (i < 2U) ? GPIOA : GPIOB;
 }
 
-uint8_t Line_GetMask(void)
-{
-  return s_mask;
-}
-
-int8_t Line_GetError(void)
-{
-  return s_error;
-}
-
-line_state_t Line_GetState(void)
-{
-  return s_state;
-}
-
 static uint8_t line_read_instant(void)
 {
   uint8_t raw = 0U;

@@ -460,6 +460,11 @@
               <FileType>1</FileType>
               <FilePath>../Core/App/ultrasonic.c</FilePath>
             </File>
+            <File>
+              <FileName>servo.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/App/servo.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

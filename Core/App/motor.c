@@ -11,24 +11,24 @@ typedef struct
   uint16_t in2_pin;
   uint32_t channel;
   uint8_t invert;
+  uint16_t trim_permille;
 } motor_hw_t;
 
 /* index 0 = 左轮，index 1 = 右轮 */
 static const motor_hw_t s_hw[2] =
 {
-  { GPIOA, GPIO_PIN_4, GPIOA, GPIO_PIN_6, TIM_CHANNEL_1, 0 },
-  { GPIOA, GPIO_PIN_7, GPIOB, GPIO_PIN_3, TIM_CHANNEL_2, MOTOR_RIGHT_INVERT }
+  { GPIOA, GPIO_PIN_4, GPIOA, GPIO_PIN_6, TIM_CHANNEL_1, 0,
+    MOTOR_LEFT_TRIM_PERMILLE },
+  { GPIOA, GPIO_PIN_7, GPIOB, GPIO_PIN_3, TIM_CHANNEL_2, MOTOR_RIGHT_INVERT,
+    MOTOR_RIGHT_TRIM_PERMILLE }
 };
 
 #define DIR_COAST  ((int8_t)0)
 #define DIR_FWD    ((int8_t)1)
 #define DIR_REV    ((int8_t)-1)
-#define DIR_BRAKE  ((int8_t)2)
 
 static int8_t s_dir_l;
 static int8_t s_dir_r;
-static uint8_t s_brake;
-static uint32_t s_brake_tick;
 
 static int16_t clamp_speed(int32_t value)
 {
@@ -43,10 +43,12 @@ static int16_t clamp_speed(int32_t value)
   return (int16_t)value;
 }
 
-static uint16_t duty_from_speed(int16_t speed)
+static uint16_t duty_from_speed(int16_t speed, uint16_t trim_permille)
 {
   int32_t mag = (speed < 0) ? -(int32_t)speed : (int32_t)speed;
   int32_t ccr = (mag * (int32_t)MOTOR_PWM_FULL) / (int32_t)MOTOR_SPEED_MAX;
+
+  ccr = (ccr * (int32_t)trim_permille) / 1000;
 
   if (ccr > (int32_t)MOTOR_PWM_FULL)
   {
@@ -64,16 +66,12 @@ static uint16_t duty_from_speed(int16_t speed)
  * 落在新方向上，造成一次反向冲击。
  */
 static void motor_write_channel(const motor_hw_t *hw, int8_t *dir_state,
-                                int16_t speed, uint8_t brake)
+                                int16_t speed)
 {
   int16_t signed_speed = (hw->invert != 0U) ? (int16_t)(-speed) : speed;
   int8_t dir;
 
-  if (brake != 0U)
-  {
-    dir = DIR_BRAKE;
-  }
-  else if (signed_speed > 0)
+  if (signed_speed > 0)
   {
     dir = DIR_FWD;
   }
@@ -90,12 +88,7 @@ static void motor_write_channel(const motor_hw_t *hw, int8_t *dir_state,
   {
     __HAL_TIM_SET_COMPARE(&htim1, hw->channel, 0U);
 
-    if (dir == DIR_BRAKE)
-    {
-      HAL_GPIO_WritePin(hw->in1_port, hw->in1_pin, GPIO_PIN_SET);
-      HAL_GPIO_WritePin(hw->in2_port, hw->in2_pin, GPIO_PIN_SET);
-    }
-    else if (dir == DIR_FWD)
+    if (dir == DIR_FWD)
     {
       HAL_GPIO_WritePin(hw->in1_port, hw->in1_pin, GPIO_PIN_SET);
       HAL_GPIO_WritePin(hw->in2_port, hw->in2_pin, GPIO_PIN_RESET);
@@ -115,13 +108,13 @@ static void motor_write_channel(const motor_hw_t *hw, int8_t *dir_state,
   }
 
   __HAL_TIM_SET_COMPARE(&htim1, hw->channel,
-                        (brake != 0U) ? 0U : duty_from_speed(signed_speed));
+                        duty_from_speed(signed_speed, hw->trim_permille));
 }
 
 static void motor_write_all(int16_t left, int16_t right)
 {
-  motor_write_channel(&s_hw[0], &s_dir_l, left, s_brake);
-  motor_write_channel(&s_hw[1], &s_dir_r, right, s_brake);
+  motor_write_channel(&s_hw[0], &s_dir_l, left);
+  motor_write_channel(&s_hw[1], &s_dir_r, right);
 }
 
 void Motor_Init(void)
@@ -142,13 +135,10 @@ void Motor_Init(void)
 
   s_dir_l = DIR_COAST;
   s_dir_r = DIR_COAST;
-  s_brake = 0U;
-  s_brake_tick = HAL_GetTick();
 }
 
-void Motor_Set(int16_t left, int16_t right)
+static void motor_set(int16_t left, int16_t right)
 {
-  s_brake = 0U;
   motor_write_all(clamp_speed(left), clamp_speed(right));
 }
 
@@ -157,29 +147,10 @@ void Motor_Drive(int16_t speed, int16_t turn)
   int32_t left = (int32_t)speed + (int32_t)turn;
   int32_t right = (int32_t)speed - (int32_t)turn;
 
-  Motor_Set((int16_t)left, (int16_t)right);
+  motor_set((int16_t)left, (int16_t)right);
 }
 
 void Motor_Stop(void)
 {
-  s_brake = 0U;
   motor_write_all(0, 0);
-}
-
-void Motor_Brake(void)
-{
-  s_brake = 1U;
-  s_brake_tick = HAL_GetTick();
-  motor_write_all(0, 0);
-}
-
-void Motor_Update(void)
-{
-  if ((s_brake != 0U) &&
-      ((uint32_t)(HAL_GetTick() - s_brake_tick) >= MOTOR_BRAKE_HOLD_MS))
-  {
-    /* 不能一直把绕组短路，120ms 后回到滑行。 */
-    s_brake = 0U;
-    motor_write_all(0, 0);
-  }
 }

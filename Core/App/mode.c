@@ -4,43 +4,35 @@
 #include "motor.h"
 #include "line.h"
 #include "ultrasonic.h"
+#include "servo.h"
 
 typedef enum
 {
-  AVOID_IDLE = 0,
-  AVOID_BRAKE,
-  AVOID_SCAN_LEFT_SETTLE,
-  AVOID_SCAN_LEFT_WAIT,
-  AVOID_SCAN_RIGHT_SETTLE,
-  AVOID_SCAN_RIGHT_WAIT,
-  AVOID_CENTER_SETTLE,
-  AVOID_BACKUP,
-  AVOID_TURN,
-  AVOID_PASS,
-  AVOID_REJOIN
-} avoid_state_t;
+  FOLLOW_DIR_SETTLE = 0,
+  FOLLOW_DIR_MEASURE
+} follow_dir_phase_t;
+
+typedef struct
+{
+  uint16_t distance_mm;
+  uint8_t valid;
+} follow_dir_sample_t;
 
 static Car_Mode_t s_mode;
 static uint8_t s_gear;
 static int8_t s_dir;
-static int8_t s_steer;
 static int8_t s_arc_dir;
 static uint32_t s_arc_start;
-static uint8_t s_avoid_enabled;
-static avoid_state_t s_avoid_state;
-static uint32_t s_avoid_since;
-static uint32_t s_avoid_sample_mark;
-static uint16_t s_avoid_left_mm;
-static uint16_t s_avoid_right_mm;
-static int8_t s_avoid_turn_dir;
-static uint8_t s_avoid_scan_only;
-static Car_Mode_t s_avoid_resume_mode;
-static int8_t s_avoid_resume_dir;
-static int8_t s_avoid_resume_steer;
-static uint32_t s_obstacle_sample_seen;
-static uint8_t s_obstacle_count;
-static uint8_t s_avoid_cooldown;
-static uint32_t s_avoid_cooldown_since;
+
+static follow_dir_phase_t s_fdir_phase;
+static follow_dir_sample_t s_fdir_samples[MODE_FOLLOW_DIR_SCAN_POINTS];
+static uint8_t s_fdir_pos;
+static int8_t s_fdir_scan_dir;
+static uint8_t s_fdir_sweep_count;
+static uint32_t s_fdir_phase_ms;
+static uint32_t s_fdir_sample_before;
+static uint8_t s_fdir_driving;
+static int16_t s_fdir_turn;
 
 static int16_t mode_gear_speed(uint8_t gear)
 {
@@ -54,340 +46,228 @@ static int16_t mode_gear_speed(uint8_t gear)
 static void mode_drive_manual(void)
 {
   int16_t speed = mode_gear_speed(s_gear);
-  int16_t turn = 0;
 
-  if (s_steer > 0)
-  {
-    turn = MODE_TURN_RATE;
-  }
-  else if (s_steer < 0)
-  {
-    turn = -(int16_t)MODE_TURN_RATE;
-  }
-
-  /* 后退时转向也要镜像，否则“后退+左转”会原地打转。 */
   if (s_dir < 0)
   {
     speed = (int16_t)(-speed);
-    turn = (int16_t)(-turn);
   }
 
-  Motor_Drive(speed, turn);
+  Motor_Drive(speed, 0);
 }
 
-static uint16_t mode_scan_distance(void)
+static uint8_t mode_follow_dir_angle(uint8_t pos)
 {
-  if (Ultrasonic_IsValid() == 0U)
-  {
-    return 0U;
-  }
-  return Ultrasonic_GetDistanceMm();
+  uint16_t offset =
+    (uint16_t)pos * (uint16_t)MODE_FOLLOW_DIR_SCAN_STEP_DEG;
+
+#if (MODE_FOLLOW_DIR_SCAN_START_DEG >= MODE_FOLLOW_DIR_SCAN_END_DEG)
+  return (uint8_t)((uint16_t)MODE_FOLLOW_DIR_SCAN_START_DEG - offset);
+#else
+  return (uint8_t)((uint16_t)MODE_FOLLOW_DIR_SCAN_START_DEG + offset);
+#endif
 }
 
-static void mode_start_avoid(uint32_t now)
+static int16_t mode_follow_dir_turn(uint8_t angle)
 {
-  s_avoid_resume_mode = s_mode;
-  s_avoid_resume_dir = s_dir;
-  s_avoid_resume_steer = s_steer;
+  int16_t bearing =
+    (int16_t)MODE_FOLLOW_DIR_CENTER_DEG - (int16_t)angle;
+  int32_t turn;
 
-  if (s_mode == MODE_LINE)
+#if (MODE_FOLLOW_DIR_BEARING_REVERSE != 0U)
+  bearing = (int16_t)(-bearing);
+#endif
+
+  if ((bearing >= -(int16_t)MODE_FOLLOW_DIR_TURN_DEADBAND_DEG) &&
+      (bearing <= (int16_t)MODE_FOLLOW_DIR_TURN_DEADBAND_DEG))
   {
-    Line_Stop();
+    return 0;
   }
 
-  s_mode = MODE_AVOID;
-  s_avoid_state = AVOID_BRAKE;
-  s_avoid_since = now;
-  s_avoid_left_mm = ULTRA_NO_ECHO_MM;
-  s_avoid_right_mm = ULTRA_NO_ECHO_MM;
-  s_avoid_turn_dir = 1;
-  s_avoid_scan_only = 0U;
-  s_obstacle_count = 0U;
+  turn = (int32_t)bearing * (int32_t)MODE_FOLLOW_DIR_TURN_PER_DEG;
+  if (turn > (int32_t)MODE_FOLLOW_DIR_TURN_MAX)
+  {
+    turn = (int32_t)MODE_FOLLOW_DIR_TURN_MAX;
+  }
+  else if (turn < -(int32_t)MODE_FOLLOW_DIR_TURN_MAX)
+  {
+    turn = -(int32_t)MODE_FOLLOW_DIR_TURN_MAX;
+  }
 
-  Motor_Brake();
-  Servo_SetAngle(SERVO_CENTER_ANGLE);
+  return (int16_t)turn;
 }
 
-/*
- * 每次收到“打开避障”都做一次无移动扫描，方便确认语音和云台。
- * 扫描结束后回到 IDLE，轮子保持停止。
- */
-static void mode_start_scan_only(uint32_t now)
+static void mode_follow_dir_apply_drive(void)
 {
-  if (s_mode == MODE_LINE)
-  {
-    Line_Stop();
-  }
-  else
+  if (s_fdir_driving == 0U)
   {
     Motor_Stop();
   }
-
-  s_mode = MODE_AVOID;
-  s_dir = 0;
-  s_steer = 0;
-  s_avoid_state = AVOID_SCAN_LEFT_SETTLE;
-  s_avoid_since = now;
-  s_avoid_sample_mark = Ultrasonic_GetSampleCount();
-  s_avoid_left_mm = ULTRA_NO_ECHO_MM;
-  s_avoid_right_mm = ULTRA_NO_ECHO_MM;
-  s_avoid_turn_dir = 1;
-  s_avoid_scan_only = 1U;
-  s_avoid_resume_mode = MODE_IDLE;
-
-  Servo_SetAngle(SERVO_SCAN_LEFT_ANGLE);
+  else
+  {
+    Motor_Drive((int16_t)MODE_FOLLOW_DIR_BASE_SPEED, s_fdir_turn);
+  }
 }
 
-static void mode_resume_after_avoid(uint32_t now)
+static void mode_follow_dir_stop(void)
 {
-  Car_Mode_t resume_mode = s_avoid_resume_mode;
-  int8_t resume_dir = s_avoid_resume_dir;
-  int8_t resume_steer = s_avoid_resume_steer;
+  s_fdir_driving = 0U;
+  s_fdir_turn = 0;
 
-  s_avoid_state = AVOID_IDLE;
-  s_avoid_scan_only = 0U;
-  Servo_SetAngle(SERVO_CENTER_ANGLE);
   Motor_Stop();
+  Servo_Center();
+}
 
-  if (resume_mode == MODE_LINE)
+static void mode_follow_dir_finish_sweep(void)
+{
+  uint8_t i;
+  uint8_t found = 0U;
+  uint8_t best_pos = 0U;
+  uint16_t best_mm = 0U;
+  uint16_t distance_mm;
+
+  for (i = 0U; i < MODE_FOLLOW_DIR_SCAN_POINTS; i++)
   {
-    s_mode = MODE_LINE;
-    Line_Start();
+    distance_mm = s_fdir_samples[i].distance_mm;
+    if ((s_fdir_samples[i].valid != 0U) &&
+        (distance_mm >= MODE_FOLLOW_DIR_TARGET_MIN_MM) &&
+        (distance_mm <= MODE_FOLLOW_DIR_TARGET_MAX_MM))
+    {
+      if ((found == 0U) || (distance_mm < best_mm))
+      {
+        found = 1U;
+        best_pos = i;
+        best_mm = distance_mm;
+      }
+    }
   }
-  else if (resume_mode == MODE_MANUAL)
+
+  if (found == 0U)
   {
-    s_mode = MODE_MANUAL;
-    s_dir = resume_dir;
-    s_steer = resume_steer;
+    s_fdir_driving = 0U;
+    s_fdir_turn = 0;
+    return;
+  }
+
+  /*
+   * 回差为 15～20 cm：低于 15 cm 停车，回到 20 cm 以上恢复。
+   * 处于行进状态时允许连续跟随；低于 15 cm 就停车，不后退。
+   */
+  if (s_fdir_driving == 0U)
+  {
+    if (best_mm >= MODE_FOLLOW_DIR_RESUME_ABOVE_MM)
+    {
+      s_fdir_driving = 1U;
+    }
+  }
+  else if (best_mm < MODE_FOLLOW_DIR_STOP_BELOW_MM)
+  {
+    s_fdir_driving = 0U;
+  }
+
+  s_fdir_turn = mode_follow_dir_turn(mode_follow_dir_angle(best_pos));
+}
+
+static void mode_follow_dir_begin_step(uint32_t now)
+{
+  Servo_SetAngle(mode_follow_dir_angle(s_fdir_pos));
+  s_fdir_phase = FOLLOW_DIR_SETTLE;
+  s_fdir_phase_ms = now;
+}
+
+static void mode_follow_dir_advance(void)
+{
+  if ((s_fdir_pos == (uint8_t)(MODE_FOLLOW_DIR_SCAN_POINTS - 1U)) &&
+      (s_fdir_scan_dir > 0))
+  {
+    /* 到右端后掉头，下一个采样仍取右端，再向左扫。 */
+    s_fdir_scan_dir = -1;
+  }
+  else if ((s_fdir_pos == 0U) && (s_fdir_scan_dir < 0))
+  {
+    /* 到左端后掉头，下一个采样仍取左端，再向右扫。 */
+    s_fdir_scan_dir = 1;
   }
   else
   {
-    s_mode = MODE_IDLE;
+    s_fdir_pos = (uint8_t)((int16_t)s_fdir_pos +
+                           (int16_t)s_fdir_scan_dir);
   }
-
-  s_obstacle_sample_seen = Ultrasonic_GetSampleCount();
-  s_obstacle_count = 0U;
-  s_avoid_cooldown = 1U;
-  s_avoid_cooldown_since = now;
 }
 
-static void mode_update_obstacle(uint32_t now)
+static void mode_follow_dir_record(uint8_t valid, uint16_t distance_mm,
+                                   uint32_t now)
 {
-  uint32_t sample;
+  s_fdir_samples[s_fdir_pos].valid = valid;
+  s_fdir_samples[s_fdir_pos].distance_mm = distance_mm;
+  s_fdir_sweep_count++;
+
+  mode_follow_dir_advance();
+
+  if (s_fdir_sweep_count >= MODE_FOLLOW_DIR_SCAN_POINTS)
+  {
+    s_fdir_sweep_count = 0U;
+    mode_follow_dir_finish_sweep();
+  }
+
+  mode_follow_dir_begin_step(now);
+}
+
+static void mode_follow_dir_start(uint32_t now)
+{
+  uint8_t i;
+
+  for (i = 0U; i < MODE_FOLLOW_DIR_SCAN_POINTS; i++)
+  {
+    s_fdir_samples[i].valid = 0U;
+    s_fdir_samples[i].distance_mm = ULTRA_NO_ECHO_MM;
+  }
+
+  s_fdir_driving = 0U;
+  s_fdir_turn = 0;
+  s_fdir_pos = 0U;
+  s_fdir_scan_dir = 1;
+  s_fdir_sweep_count = 0U;
+  s_fdir_sample_before = Ultrasonic_GetSampleCount();
+
+  Motor_Stop();
+  mode_follow_dir_begin_step(now);
+}
+
+static void mode_follow_dir_update(uint32_t now)
+{
+  uint8_t valid;
   uint16_t distance_mm;
 
-  if ((s_avoid_enabled == 0U) ||
-      ((s_mode != MODE_MANUAL) && (s_mode != MODE_LINE)) ||
-      ((s_mode == MODE_MANUAL) && (s_dir < 0)))
+  if (s_fdir_phase == FOLLOW_DIR_SETTLE)
   {
-    s_obstacle_count = 0U;
-    return;
-  }
-
-  if ((s_avoid_cooldown != 0U) &&
-      ((uint32_t)(now - s_avoid_cooldown_since) < MODE_AVOID_COOLDOWN_MS))
-  {
-    s_obstacle_count = 0U;
-    return;
-  }
-  s_avoid_cooldown = 0U;
-
-  sample = Ultrasonic_GetSampleCount();
-  if (sample == s_obstacle_sample_seen)
-  {
-    return;
-  }
-  s_obstacle_sample_seen = sample;
-
-  distance_mm = Ultrasonic_GetDistanceMm();
-  if ((Ultrasonic_IsValid() != 0U) &&
-      (distance_mm <= MODE_AVOID_TRIGGER_MM))
-  {
-    if (s_obstacle_count < 0xFFU)
+    if ((uint32_t)(now - s_fdir_phase_ms) >=
+        MODE_FOLLOW_DIR_SETTLE_MS)
     {
-      s_obstacle_count++;
+      s_fdir_sample_before = Ultrasonic_GetSampleCount();
+      if (Ultrasonic_Request() != 0U)
+      {
+        s_fdir_phase = FOLLOW_DIR_MEASURE;
+        s_fdir_phase_ms = now;
+      }
     }
   }
   else
   {
-    s_obstacle_count = 0U;
+    if (Ultrasonic_GetSampleCount() != s_fdir_sample_before)
+    {
+      valid = Ultrasonic_IsValid();
+      distance_mm = Ultrasonic_GetDistanceMm();
+      mode_follow_dir_record(valid, distance_mm, now);
+    }
+    else if ((uint32_t)(now - s_fdir_phase_ms) >=
+             MODE_FOLLOW_DIR_SAMPLE_TIMEOUT_MS)
+    {
+      /* 正常应由超声波模块在 40 ms 内结束；这里兜底，防止状态卡死。 */
+      mode_follow_dir_record(0U, ULTRA_NO_ECHO_MM, now);
+    }
   }
 
-  if (s_obstacle_count >= MODE_AVOID_CONFIRM_SAMPLES)
-  {
-    mode_start_avoid(now);
-  }
-}
-
-static void mode_update_avoid(uint32_t now)
-{
-  uint32_t elapsed = (uint32_t)(now - s_avoid_since);
-  uint16_t best_mm;
-
-  switch (s_avoid_state)
-  {
-    case AVOID_BRAKE:
-      if (elapsed >= MODE_AVOID_BRAKE_MS)
-      {
-        Servo_SetAngle(SERVO_SCAN_LEFT_ANGLE);
-        s_avoid_since = now;
-        s_avoid_state = AVOID_SCAN_LEFT_SETTLE;
-      }
-      break;
-
-    case AVOID_SCAN_LEFT_SETTLE:
-      if (elapsed >= MODE_AVOID_SERVO_MS)
-      {
-        if (Ultrasonic_Request() != 0U)
-        {
-          s_avoid_sample_mark = Ultrasonic_GetSampleCount();
-          s_avoid_since = now;
-          s_avoid_state = AVOID_SCAN_LEFT_WAIT;
-        }
-        else if (elapsed >= (MODE_AVOID_SERVO_MS +
-                             MODE_AVOID_SAMPLE_TIMEOUT_MS))
-        {
-          s_avoid_left_mm = 0U;
-          Servo_SetAngle(SERVO_SCAN_RIGHT_ANGLE);
-          s_avoid_since = now;
-          s_avoid_state = AVOID_SCAN_RIGHT_SETTLE;
-        }
-      }
-      break;
-
-    case AVOID_SCAN_LEFT_WAIT:
-      if (Ultrasonic_GetSampleCount() != s_avoid_sample_mark)
-      {
-        s_avoid_left_mm = mode_scan_distance();
-        Servo_SetAngle(SERVO_SCAN_RIGHT_ANGLE);
-        s_avoid_since = now;
-        s_avoid_state = AVOID_SCAN_RIGHT_SETTLE;
-      }
-      else if (elapsed >= MODE_AVOID_SAMPLE_TIMEOUT_MS)
-      {
-        s_avoid_left_mm = 0U;
-        Servo_SetAngle(SERVO_SCAN_RIGHT_ANGLE);
-        s_avoid_since = now;
-        s_avoid_state = AVOID_SCAN_RIGHT_SETTLE;
-      }
-      break;
-
-    case AVOID_SCAN_RIGHT_SETTLE:
-      if (elapsed >= MODE_AVOID_SERVO_MS)
-      {
-        if (Ultrasonic_Request() != 0U)
-        {
-          s_avoid_sample_mark = Ultrasonic_GetSampleCount();
-          s_avoid_since = now;
-          s_avoid_state = AVOID_SCAN_RIGHT_WAIT;
-        }
-        else if (elapsed >= (MODE_AVOID_SERVO_MS +
-                             MODE_AVOID_SAMPLE_TIMEOUT_MS))
-        {
-          s_avoid_right_mm = 0U;
-          Servo_SetAngle(SERVO_CENTER_ANGLE);
-          s_avoid_since = now;
-          s_avoid_state = AVOID_CENTER_SETTLE;
-        }
-      }
-      break;
-
-    case AVOID_SCAN_RIGHT_WAIT:
-      if (Ultrasonic_GetSampleCount() != s_avoid_sample_mark)
-      {
-        s_avoid_right_mm = mode_scan_distance();
-        Servo_SetAngle(SERVO_CENTER_ANGLE);
-        s_avoid_since = now;
-        s_avoid_state = AVOID_CENTER_SETTLE;
-      }
-      else if (elapsed >= MODE_AVOID_SAMPLE_TIMEOUT_MS)
-      {
-        s_avoid_right_mm = 0U;
-        Servo_SetAngle(SERVO_CENTER_ANGLE);
-        s_avoid_since = now;
-        s_avoid_state = AVOID_CENTER_SETTLE;
-      }
-      break;
-
-    case AVOID_CENTER_SETTLE:
-      if (elapsed >= MODE_AVOID_SERVO_MS)
-      {
-        if (s_avoid_scan_only != 0U)
-        {
-          mode_resume_after_avoid(now);
-          break;
-        }
-
-        best_mm = (s_avoid_left_mm > s_avoid_right_mm)
-                  ? s_avoid_left_mm : s_avoid_right_mm;
-
-        if (best_mm < MODE_AVOID_MIN_CLEAR_MM)
-        {
-          s_avoid_turn_dir = 1;
-          s_avoid_since = now;
-          s_avoid_state = AVOID_BACKUP;
-          Motor_Set((int16_t)(-MODE_AVOID_BACK_SPEED),
-                    (int16_t)(-MODE_AVOID_BACK_SPEED));
-        }
-        else if (s_avoid_left_mm >= s_avoid_right_mm)
-        {
-          s_avoid_turn_dir = -1;
-          s_avoid_since = now;
-          s_avoid_state = AVOID_TURN;
-          Motor_Drive(MODE_AVOID_TURN_SPEED,
-                      (int16_t)(s_avoid_turn_dir * MODE_AVOID_TURN_RATE));
-        }
-        else
-        {
-          s_avoid_turn_dir = 1;
-          s_avoid_since = now;
-          s_avoid_state = AVOID_TURN;
-          Motor_Drive(MODE_AVOID_TURN_SPEED,
-                      (int16_t)(s_avoid_turn_dir * MODE_AVOID_TURN_RATE));
-        }
-      }
-      break;
-
-    case AVOID_BACKUP:
-      if (elapsed >= MODE_AVOID_BACK_MS)
-      {
-        s_avoid_since = now;
-        s_avoid_state = AVOID_TURN;
-        Motor_Drive(MODE_AVOID_TURN_SPEED,
-                    (int16_t)(s_avoid_turn_dir * MODE_AVOID_TURN_RATE));
-      }
-      break;
-
-    case AVOID_TURN:
-      if (elapsed >= MODE_AVOID_TURN_MS)
-      {
-        s_avoid_since = now;
-        s_avoid_state = AVOID_PASS;
-        Motor_Drive(MODE_AVOID_PASS_SPEED, 0);
-      }
-      break;
-
-    case AVOID_PASS:
-      if (elapsed >= MODE_AVOID_PASS_MS)
-      {
-        Motor_Stop();
-        s_avoid_since = now;
-        s_avoid_state = AVOID_REJOIN;
-      }
-      break;
-
-    case AVOID_REJOIN:
-      if (elapsed >= MODE_AVOID_REJOIN_MS)
-      {
-        mode_resume_after_avoid(now);
-      }
-      break;
-
-    case AVOID_IDLE:
-    default:
-      s_avoid_state = AVOID_IDLE;
-      break;
-  }
+  mode_follow_dir_apply_drive();
 }
 
 void Mode_Init(void)
@@ -395,52 +275,41 @@ void Mode_Init(void)
   s_mode = MODE_IDLE;
   s_gear = MODE_DEFAULT_GEAR;
   s_dir = 1;
-  s_steer = 0;
   s_arc_dir = 0;
   s_arc_start = 0U;
-  s_avoid_enabled = 0U;
-  s_avoid_state = AVOID_IDLE;
-  s_avoid_since = 0U;
-  s_avoid_sample_mark = 0U;
-  s_avoid_left_mm = ULTRA_NO_ECHO_MM;
-  s_avoid_right_mm = ULTRA_NO_ECHO_MM;
-  s_avoid_turn_dir = 1;
-  s_avoid_scan_only = 0U;
-  s_avoid_resume_mode = MODE_IDLE;
-  s_avoid_resume_dir = 1;
-  s_avoid_resume_steer = 0;
-  s_obstacle_sample_seen = 0U;
-  s_obstacle_count = 0U;
-  s_avoid_cooldown = 0U;
-  s_avoid_cooldown_since = 0U;
+  s_fdir_phase = FOLLOW_DIR_SETTLE;
+  s_fdir_pos = 0U;
+  s_fdir_scan_dir = 1;
+  s_fdir_sweep_count = 0U;
+  s_fdir_phase_ms = 0U;
+  s_fdir_sample_before = 0U;
+  s_fdir_driving = 0U;
+  s_fdir_turn = 0;
 
+  Servo_Init();
   Ultrasonic_Init();
   Motor_Stop();
 }
 
 void Mode_Set(Car_Mode_t mode)
 {
+  uint32_t now;
+
   if (mode >= MODE_COUNT)
   {
     return;
   }
 
-  /* 先拆掉旧模式，保证同一时刻只有一个模块碰电机。 */
   if (s_mode == MODE_LINE)
   {
     Line_Stop();
   }
-  else if (s_mode == MODE_AVOID)
+  if ((s_mode == MODE_FOLLOW_DIR) && (mode != MODE_FOLLOW_DIR))
   {
-    Motor_Stop();
+    mode_follow_dir_stop();
   }
 
   s_mode = mode;
-  s_avoid_state = AVOID_IDLE;
-  s_avoid_scan_only = 0U;
-  s_obstacle_count = 0U;
-  s_obstacle_sample_seen = Ultrasonic_GetSampleCount();
-  Servo_SetAngle(SERVO_CENTER_ANGLE);
 
   switch (mode)
   {
@@ -450,7 +319,6 @@ void Mode_Set(Car_Mode_t mode)
 
     case MODE_MANUAL:
       s_dir = 1;
-      s_steer = 0;
       break;
 
     case MODE_LINE:
@@ -462,15 +330,15 @@ void Mode_Set(Car_Mode_t mode)
       Motor_Stop();
       break;
 
+    case MODE_FOLLOW_DIR:
+      now = HAL_GetTick();
+      mode_follow_dir_start(now);
+      break;
+
     default:
       Motor_Stop();
       break;
   }
-}
-
-Car_Mode_t Mode_Get(void)
-{
-  return s_mode;
 }
 
 void Mode_Update(void)
@@ -486,7 +354,6 @@ void Mode_Update(void)
       break;
 
     case MODE_LINE:
-      /* Line_Update() 在 main 里统一调用，这里不要重复驱动。 */
       break;
 
     case MODE_ARC:
@@ -498,18 +365,13 @@ void Mode_Update(void)
       Motor_Drive(MODE_ARC_SPEED, (int16_t)(s_arc_dir * MODE_ARC_TURN));
       break;
 
-    case MODE_AVOID:
-      mode_update_avoid(HAL_GetTick());
+    case MODE_FOLLOW_DIR:
+      mode_follow_dir_update(HAL_GetTick());
       break;
 
     default:
       Motor_Stop();
       break;
-  }
-
-  if (s_mode != MODE_AVOID)
-  {
-    mode_update_obstacle(HAL_GetTick());
   }
 }
 
@@ -517,10 +379,6 @@ void Mode_HandleVoice(Voice_Id_t id)
 {
   switch (id)
   {
-    case VOICE_WAKE:
-      /* 模块自己播“我在”，主控不用做事。 */
-      break;
-
     case VOICE_LINE_ON:
       Mode_Set(MODE_LINE);
       break;
@@ -532,13 +390,11 @@ void Mode_HandleVoice(Voice_Id_t id)
     case VOICE_FWD:
       Mode_Set(MODE_MANUAL);
       s_dir = 1;
-      s_steer = 0;
       break;
 
     case VOICE_BACK:
       Mode_Set(MODE_MANUAL);
       s_dir = -1;
-      s_steer = 0;
       break;
 
     case VOICE_LEFT:
@@ -567,28 +423,11 @@ void Mode_HandleVoice(Voice_Id_t id)
       break;
 
     case VOICE_AVOID_ON:
-      s_avoid_enabled = 1U;
-      s_obstacle_count = 0U;
-      s_obstacle_sample_seen = Ultrasonic_GetSampleCount();
-      s_avoid_cooldown = 0U;
-      if (s_mode != MODE_AVOID)
-      {
-        mode_start_scan_only(HAL_GetTick());
-      }
+      Mode_Set(MODE_FOLLOW_DIR);
       break;
 
     case VOICE_AVOID_OFF:
-      s_avoid_enabled = 0U;
-      s_obstacle_count = 0U;
-      if (s_mode == MODE_AVOID)
-      {
-        Mode_Set(MODE_IDLE);
-      }
-      break;
-
-    case VOICE_SPEED_ON:
-    case VOICE_SPEED_OFF:
-      /* 测速下一步再接。 */
+      Mode_Set(MODE_IDLE);
       break;
 
     default:
@@ -607,34 +446,4 @@ void Mode_SetGear(uint8_t gear)
     gear = 9U;
   }
   s_gear = gear;
-}
-
-uint8_t Mode_GetGear(void)
-{
-  return s_gear;
-}
-
-int16_t Mode_GetGearSpeed(void)
-{
-  return mode_gear_speed(s_gear);
-}
-
-uint8_t Mode_IsAvoidEnabled(void)
-{
-  return s_avoid_enabled;
-}
-
-uint16_t Mode_GetAvoidLeftMm(void)
-{
-  return s_avoid_left_mm;
-}
-
-uint16_t Mode_GetAvoidRightMm(void)
-{
-  return s_avoid_right_mm;
-}
-
-uint8_t Mode_GetAvoidState(void)
-{
-  return (uint8_t)s_avoid_state;
 }

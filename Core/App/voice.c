@@ -11,18 +11,11 @@ static volatile uint8_t s_q[VOICE_QUEUE_LEN];
 static volatile uint8_t s_head;
 static volatile uint8_t s_tail;
 
-static volatile uint16_t s_raw_count;
-static volatile uint16_t s_count;
-static volatile uint16_t s_drop;
-
 static char s_line[VOICE_LINE_MAX];
 static uint8_t s_len;
 
 /*
- * 逐字符精确匹配，不用 strcmp / 字符串表。
- * 参考工程为了省 Flash 只比较前几个字符；这里有 8KB 余量，
- * 长度 + 全字符匹配可以避免噪声短行误触发“前进”之类的动作。
- * 模块固定发大写。
+ * 精确匹配完整命令，避免串口噪声误触发动作。模块固定发大写。
  */
 static Voice_Id_t voice_match(const char *s, uint8_t len)
 {
@@ -61,16 +54,6 @@ static Voice_Id_t voice_match(const char *s, uint8_t len)
       {
         return VOICE_SLOWER;
       }
-      if ((len == 6U) && (s[1] == 'P') && (s[2] == 'D') &&
-          (s[3] == '_') && (s[4] == 'O') && (s[5] == 'N'))
-      {
-        return VOICE_SPEED_ON;
-      }
-      if ((len == 7U) && (s[1] == 'P') && (s[2] == 'D') &&
-          (s[3] == '_') && (s[4] == 'O') && (s[5] == 'F') && (s[6] == 'F'))
-      {
-        return VOICE_SPEED_OFF;
-      }
       return VOICE_ID_INVALID;
 
     case 'T':
@@ -108,10 +91,6 @@ static void voice_push(Voice_Id_t id)
 
   if (id == VOICE_ID_INVALID)
   {
-    if (s_drop < 0xFFFFU)
-    {
-      s_drop++;
-    }
     return;
   }
 
@@ -120,14 +99,6 @@ static void voice_push(Voice_Id_t id)
   {
     s_q[s_head] = (uint8_t)id;
     s_head = next;
-    if (s_count < 0xFFFFU)
-    {
-      s_count++;
-    }
-  }
-  else if (s_drop < 0xFFFFU)
-  {
-    s_drop++;
   }
 }
 
@@ -135,9 +106,6 @@ void Voice_Init(void)
 {
   s_head = 0U;
   s_tail = 0U;
-  s_raw_count = 0U;
-  s_count = 0U;
-  s_drop = 0U;
   s_len = 0U;
   s_rx_byte = 0U;
 
@@ -170,11 +138,6 @@ void Voice_RxIsr(void)
   /* 先重新挂接收：HAL 的单字节中断是一次性的。 */
   (void)HAL_UART_Receive_IT(&huart2, &s_rx_byte, 1U);
 
-  if (s_raw_count < 0xFFFFU)
-  {
-    s_raw_count++;
-  }
-
   if ((ch == (uint8_t)'\r') || (ch == (uint8_t)'\n'))
   {
     if (s_len > 0U)
@@ -189,10 +152,6 @@ void Voice_RxIsr(void)
   if (s_len >= (uint8_t)(VOICE_LINE_MAX - 1U))
   {
     s_len = 0U;
-    if (s_drop < 0xFFFFU)
-    {
-      s_drop++;
-    }
     return;
   }
 
@@ -209,25 +168,5 @@ void Voice_ErrIsr(void)
   huart2.RxState = HAL_UART_STATE_READY;
   s_len = 0U;
 
-  if (s_drop < 0xFFFFU)
-  {
-    s_drop++;
-  }
-
   (void)HAL_UART_Receive_IT(&huart2, &s_rx_byte, 1U);
-}
-
-uint16_t Voice_GetRawCount(void)
-{
-  return s_raw_count;
-}
-
-uint16_t Voice_GetCount(void)
-{
-  return s_count;
-}
-
-uint16_t Voice_GetDropCount(void)
-{
-  return s_drop;
 }

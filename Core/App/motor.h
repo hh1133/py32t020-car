@@ -20,23 +20,26 @@
 #define MOTOR_PWM_FULL       2400U
 #define MOTOR_SPEED_MAX      1000
 #define MOTOR_RIGHT_INVERT   1
-#define MOTOR_BRAKE_HOLD_MS  120U
+
+/*
+ * 左右轮实际转速校准，单位千分比。
+ *
+ * 两轮默认都是1000，即相同逻辑速度输出相同PWM占空比。
+ * 如果直行时总是往左偏，说明左轮偏慢：
+ *   尝试增大 MOTOR_LEFT_TRIM_PERMILLE，例如1050。
+ * 如果直行时总是往右偏，说明右轮偏慢：
+ *   尝试增大 MOTOR_RIGHT_TRIM_PERMILLE，例如1050。
+ * 每次调整10~20，直到直行基本不偏。
+ */
+#define MOTOR_LEFT_TRIM_PERMILLE   1000U
+#define MOTOR_RIGHT_TRIM_PERMILLE  1000U
 
 void Motor_Init(void);
-
-/* 左右轮独立给逻辑速度，正值前进。 */
-void Motor_Set(int16_t left, int16_t right);
 
 /* 差速辅助：speed 为前进速度，turn > 0 向右偏，turn < 0 向左偏。 */
 void Motor_Drive(int16_t speed, int16_t turn);
 
 /* 滑行停车：方向脚全低，PWM=0。 */
 void Motor_Stop(void);
-
-/* 短路刹车：IN1=IN2=1，PWM=0；MOTOR_BRAKE_HOLD_MS 后由 Motor_Update 释放。 */
-void Motor_Brake(void);
-
-/* 每 5~10ms 调一次，负责释放超时刹车。 */
-void Motor_Update(void);
 
 #endif

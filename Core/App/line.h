@@ -142,8 +142,4 @@ void Line_Start(void);
 /* 主动退出循迹：硬停，直到下一次 Line_Start。 */
 void Line_Stop(void);
 
-uint8_t Line_GetMask(void);
-int8_t Line_GetError(void);
-line_state_t Line_GetState(void);
-
 #endif

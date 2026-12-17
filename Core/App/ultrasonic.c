@@ -1,7 +1,6 @@
 #include "ultrasonic.h"
 
 #include "main.h"
-#include "tim.h"
 
 typedef enum
 {
@@ -18,7 +17,6 @@ static uint32_t s_last_start_us;
 static uint32_t s_sample_count;
 static uint16_t s_distance_mm;
 static uint8_t s_valid;
-static uint8_t s_servo_angle;
 
 /*
  * HAL_GetTick() 只有 1ms 分辨率。再读取 SysTick 当前计数值，扩展成
@@ -66,11 +64,7 @@ void Ultrasonic_Init(void)
   s_last_start_us = s_trigger_us - (ULTRA_PERIOD_MS * 1000U);
   s_sample_count = 0U;
   s_distance_mm = ULTRA_NO_ECHO_MM;
-  s_valid = 1U;
-  s_servo_angle = SERVO_CENTER_ANGLE;
-
-  __HAL_TIM_SET_COMPARE(&htim14, TIM_CHANNEL_1, 1500U);
-  (void)HAL_TIM_PWM_Start(&htim14, TIM_CHANNEL_1);
+  s_valid = 0U;
 }
 
 uint8_t Ultrasonic_Request(void)
@@ -89,6 +83,11 @@ uint8_t Ultrasonic_Request(void)
   }
 
   now = ultrasonic_now_us();
+  if ((uint32_t)(now - s_last_start_us) < (ULTRA_PERIOD_MS * 1000U))
+  {
+    return 0U;
+  }
+
   HAL_GPIO_WritePin(ULTRA_TRIG_PORT, ULTRA_TRIG_PIN, GPIO_PIN_SET);
   s_trigger_us = now;
   s_last_start_us = now;
@@ -105,10 +104,7 @@ void Ultrasonic_Update(void)
   switch (s_state)
   {
     case ULTRA_IDLE:
-      if ((uint32_t)(now - s_last_start_us) >= (ULTRA_PERIOD_MS * 1000U))
-      {
-        (void)Ultrasonic_Request();
-      }
+      /* 由方向跟随按扫描节拍调用 Ultrasonic_Request()。 */
       break;
 
     case ULTRA_TRIGGER_HIGH:
@@ -162,11 +158,6 @@ void Ultrasonic_Update(void)
   }
 }
 
-uint8_t Ultrasonic_IsBusy(void)
-{
-  return (s_state != ULTRA_IDLE) ? 1U : 0U;
-}
-
 uint8_t Ultrasonic_IsValid(void)
 {
   return s_valid;
@@ -180,23 +171,4 @@ uint16_t Ultrasonic_GetDistanceMm(void)
 uint32_t Ultrasonic_GetSampleCount(void)
 {
   return s_sample_count;
-}
-
-void Servo_SetAngle(uint8_t angle)
-{
-  uint32_t pulse_us;
-
-  if (angle > 180U)
-  {
-    angle = 180U;
-  }
-
-  pulse_us = 500U + ((uint32_t)angle * 2000U) / 180U;
-  __HAL_TIM_SET_COMPARE(&htim14, TIM_CHANNEL_1, pulse_us);
-  s_servo_angle = angle;
-}
-
-uint8_t Servo_GetAngle(void)
-{
-  return s_servo_angle;
 }
