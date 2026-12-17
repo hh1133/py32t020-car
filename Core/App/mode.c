@@ -12,6 +12,12 @@ typedef enum
   FOLLOW_DIR_MEASURE
 } follow_dir_phase_t;
 
+typedef enum
+{
+  FOLLOW_DIST_SETTLE = 0,
+  FOLLOW_DIST_ACTIVE
+} follow_dist_phase_t;
+
 typedef struct
 {
   uint16_t distance_mm;
@@ -32,7 +38,16 @@ static uint8_t s_fdir_sweep_count;
 static uint32_t s_fdir_phase_ms;
 static uint32_t s_fdir_sample_before;
 static uint8_t s_fdir_driving;
+static uint8_t s_fdir_reversing;
 static int16_t s_fdir_turn;
+
+static follow_dist_phase_t s_fdist_phase;
+static uint32_t s_fdist_phase_ms;
+static uint32_t s_fdist_sample_seen;
+static uint32_t s_fdist_last_valid_ms;
+static uint16_t s_fdist_distance_mm;
+static uint8_t s_fdist_have_distance;
+static int16_t s_fdist_speed;
 
 static int16_t mode_gear_speed(uint8_t gear)
 {
@@ -98,7 +113,11 @@ static int16_t mode_follow_dir_turn(uint8_t angle)
 
 static void mode_follow_dir_apply_drive(void)
 {
-  if (s_fdir_driving == 0U)
+  if (s_fdir_reversing != 0U)
+  {
+    Motor_Drive(-(int16_t)MODE_FOLLOW_DIR_REVERSE_SPEED, 0);
+  }
+  else if (s_fdir_driving == 0U)
   {
     Motor_Stop();
   }
@@ -111,6 +130,7 @@ static void mode_follow_dir_apply_drive(void)
 static void mode_follow_dir_stop(void)
 {
   s_fdir_driving = 0U;
+  s_fdir_reversing = 0U;
   s_fdir_turn = 0;
 
   Motor_Stop();
@@ -144,6 +164,25 @@ static void mode_follow_dir_finish_sweep(void)
   if (found == 0U)
   {
     s_fdir_driving = 0U;
+    s_fdir_reversing = 0U;
+    s_fdir_turn = 0;
+    return;
+  }
+
+  /* 5～10 cm 果断后退；一旦触发，要退到 15 cm 以上才解除。 */
+  if (best_mm <= MODE_FOLLOW_DIR_REVERSE_AT_MM)
+  {
+    s_fdir_reversing = 1U;
+    s_fdir_driving = 0U;
+  }
+  else if ((s_fdir_reversing != 0U) &&
+           (best_mm >= MODE_FOLLOW_DIR_REVERSE_UNTIL_MM))
+  {
+    s_fdir_reversing = 0U;
+  }
+
+  if (s_fdir_reversing != 0U)
+  {
     s_fdir_turn = 0;
     return;
   }
@@ -223,6 +262,7 @@ static void mode_follow_dir_start(uint32_t now)
   }
 
   s_fdir_driving = 0U;
+  s_fdir_reversing = 0U;
   s_fdir_turn = 0;
   s_fdir_pos = 0U;
   s_fdir_scan_dir = 1;
@@ -270,6 +310,176 @@ static void mode_follow_dir_update(uint32_t now)
   mode_follow_dir_apply_drive();
 }
 
+static int16_t mode_follow_dist_speed(uint16_t distance_mm)
+{
+  int32_t error_mm =
+    (int32_t)distance_mm - (int32_t)MODE_FOLLOW_DIST_TARGET_MM;
+  int32_t speed;
+  int32_t extra_mm;
+
+  if (error_mm > (int32_t)MODE_FOLLOW_DIST_DEADBAND_MM)
+  {
+    /* 50 cm 内用正常速度；超过 50 cm 后随距离逐步提速。 */
+    if (distance_mm <= MODE_FOLLOW_DIST_NORMAL_FROM_MM)
+    {
+      return (int16_t)MODE_FOLLOW_DIST_NORMAL_SPEED;
+    }
+
+    extra_mm =
+      (int32_t)distance_mm - (int32_t)MODE_FOLLOW_DIST_NORMAL_FROM_MM;
+    if (extra_mm >= (int32_t)MODE_FOLLOW_DIST_RAMP_MM)
+    {
+      return (int16_t)MODE_FOLLOW_DIST_FAST_SPEED;
+    }
+
+    speed = (int32_t)MODE_FOLLOW_DIST_NORMAL_SPEED +
+            (extra_mm *
+             ((int32_t)MODE_FOLLOW_DIST_FAST_SPEED -
+              (int32_t)MODE_FOLLOW_DIST_NORMAL_SPEED)) /
+              (int32_t)MODE_FOLLOW_DIST_RAMP_MM;
+    return (int16_t)speed;
+  }
+
+  if (error_mm < -(int32_t)MODE_FOLLOW_DIST_DEADBAND_MM)
+  {
+    /* 比 27 cm 更近：后退让开，越近退得越快。 */
+    speed = (int32_t)MODE_FOLLOW_DIST_REVERSE_MIN_SPEED +
+            (((int32_t)MODE_FOLLOW_DIST_TARGET_MM -
+              (int32_t)MODE_FOLLOW_DIST_DEADBAND_MM) -
+             (int32_t)distance_mm) / 2;
+    if (speed > (int32_t)MODE_FOLLOW_DIST_REVERSE_MAX_SPEED)
+    {
+      speed = (int32_t)MODE_FOLLOW_DIST_REVERSE_MAX_SPEED;
+    }
+    return (int16_t)(-speed);
+  }
+
+  return 0;
+}
+
+static void mode_follow_dist_apply_drive(void)
+{
+  if ((s_fdist_have_distance == 0U) || (s_fdist_speed == 0))
+  {
+    Motor_Stop();
+  }
+  else
+  {
+    Motor_Drive(s_fdist_speed, 0);
+  }
+}
+
+static void mode_follow_dist_stop(void)
+{
+  s_fdist_have_distance = 0U;
+  s_fdist_speed = 0;
+  Motor_Stop();
+}
+
+static void mode_follow_dist_handle_sample(uint8_t valid,
+                                           uint16_t distance_mm,
+                                           uint32_t now)
+{
+  uint16_t delta_mm;
+
+  if (valid == 0U)
+  {
+    /*
+     * 回波突然消失时不能沿用上一次的前进命令，尤其在目标贴近时。
+     * 先停车；短暂丢波后回波恢复会直接续跟，超过 LOST_MS 才清滤波。
+     */
+    s_fdist_speed = 0;
+    return;
+  }
+
+  if ((distance_mm < MODE_FOLLOW_DIST_MIN_MM) ||
+      (distance_mm > MODE_FOLLOW_DIST_MAX_MM))
+  {
+    /* 超过上限或近到盲区：不继续追，立即停车等待下一帧。 */
+    s_fdist_have_distance = 0U;
+    s_fdist_speed = 0;
+    return;
+  }
+
+  if (s_fdist_have_distance == 0U)
+  {
+    s_fdist_distance_mm = distance_mm;
+  }
+  else
+  {
+    delta_mm = (distance_mm > s_fdist_distance_mm)
+               ? (uint16_t)(distance_mm - s_fdist_distance_mm)
+               : (uint16_t)(s_fdist_distance_mm - distance_mm);
+
+    /*
+     * 目标靠近时立即采用更小的距离，避免滤波滞后导致贴近了还继续前进；
+     * 目标拉开时仍做平滑，变化超过 50 cm 时直接跟随新值。
+     */
+    if ((distance_mm < s_fdist_distance_mm) || (delta_mm > 500U))
+    {
+      s_fdist_distance_mm = distance_mm;
+    }
+    else
+    {
+      s_fdist_distance_mm =
+        (uint16_t)(((uint32_t)s_fdist_distance_mm * 3U + distance_mm) / 4U);
+    }
+  }
+
+  s_fdist_have_distance = 1U;
+  s_fdist_last_valid_ms = now;
+  s_fdist_speed = mode_follow_dist_speed(s_fdist_distance_mm);
+}
+
+static void mode_follow_dist_start(uint32_t now)
+{
+  s_fdist_phase = FOLLOW_DIST_SETTLE;
+  s_fdist_phase_ms = now;
+  s_fdist_sample_seen = Ultrasonic_GetSampleCount();
+  s_fdist_last_valid_ms = now;
+  s_fdist_distance_mm = ULTRA_NO_ECHO_MM;
+  s_fdist_have_distance = 0U;
+  s_fdist_speed = 0;
+
+  Motor_Stop();
+  Servo_Center();
+}
+
+static void mode_follow_dist_update(uint32_t now)
+{
+  if (s_fdist_phase == FOLLOW_DIST_SETTLE)
+  {
+    if ((uint32_t)(now - s_fdist_phase_ms) >=
+        MODE_FOLLOW_DIST_SETTLE_MS)
+    {
+      /* 丢掉进入本模式前可能还在途的旧回波，再开始主动测距。 */
+      s_fdist_sample_seen = Ultrasonic_GetSampleCount();
+      s_fdist_last_valid_ms = now;
+      s_fdist_phase = FOLLOW_DIST_ACTIVE;
+    }
+    mode_follow_dist_apply_drive();
+    return;
+  }
+
+  if (Ultrasonic_GetSampleCount() != s_fdist_sample_seen)
+  {
+    s_fdist_sample_seen = Ultrasonic_GetSampleCount();
+    mode_follow_dist_handle_sample(Ultrasonic_IsValid(),
+                                   Ultrasonic_GetDistanceMm(), now);
+  }
+
+  if ((s_fdist_have_distance != 0U) &&
+      ((uint32_t)(now - s_fdist_last_valid_ms) >=
+       MODE_FOLLOW_DIST_LOST_MS))
+  {
+    s_fdist_have_distance = 0U;
+    s_fdist_speed = 0;
+  }
+
+  mode_follow_dist_apply_drive();
+  (void)Ultrasonic_Request();
+}
+
 void Mode_Init(void)
 {
   s_mode = MODE_IDLE;
@@ -284,7 +494,16 @@ void Mode_Init(void)
   s_fdir_phase_ms = 0U;
   s_fdir_sample_before = 0U;
   s_fdir_driving = 0U;
+  s_fdir_reversing = 0U;
   s_fdir_turn = 0;
+
+  s_fdist_phase = FOLLOW_DIST_SETTLE;
+  s_fdist_phase_ms = 0U;
+  s_fdist_sample_seen = 0U;
+  s_fdist_last_valid_ms = 0U;
+  s_fdist_distance_mm = ULTRA_NO_ECHO_MM;
+  s_fdist_have_distance = 0U;
+  s_fdist_speed = 0;
 
   Servo_Init();
   Ultrasonic_Init();
@@ -307,6 +526,10 @@ void Mode_Set(Car_Mode_t mode)
   if ((s_mode == MODE_FOLLOW_DIR) && (mode != MODE_FOLLOW_DIR))
   {
     mode_follow_dir_stop();
+  }
+  if ((s_mode == MODE_FOLLOW_DIST) && (mode != MODE_FOLLOW_DIST))
+  {
+    mode_follow_dist_stop();
   }
 
   s_mode = mode;
@@ -333,6 +556,11 @@ void Mode_Set(Car_Mode_t mode)
     case MODE_FOLLOW_DIR:
       now = HAL_GetTick();
       mode_follow_dir_start(now);
+      break;
+
+    case MODE_FOLLOW_DIST:
+      now = HAL_GetTick();
+      mode_follow_dist_start(now);
       break;
 
     default:
@@ -367,6 +595,10 @@ void Mode_Update(void)
 
     case MODE_FOLLOW_DIR:
       mode_follow_dir_update(HAL_GetTick());
+      break;
+
+    case MODE_FOLLOW_DIST:
+      mode_follow_dist_update(HAL_GetTick());
       break;
 
     default:
@@ -422,11 +654,19 @@ void Mode_HandleVoice(Voice_Id_t id)
       Mode_SetGear(MODE_DEFAULT_GEAR);
       break;
 
-    case VOICE_AVOID_ON:
+    case VOICE_FOLLOW_DIR_ON:
       Mode_Set(MODE_FOLLOW_DIR);
       break;
 
-    case VOICE_AVOID_OFF:
+    case VOICE_FOLLOW_DIR_OFF:
+      Mode_Set(MODE_IDLE);
+      break;
+
+    case VOICE_FOLLOW_DIST_ON:
+      Mode_Set(MODE_FOLLOW_DIST);
+      break;
+
+    case VOICE_FOLLOW_DIST_OFF:
       Mode_Set(MODE_IDLE);
       break;
 

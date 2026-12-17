@@ -20,8 +20,10 @@ typedef enum
   VOICE_FASTER      = 0x07,  /* 加速 */
   VOICE_SLOWER      = 0x08,  /* 减速 */
   VOICE_SPEED_RESET = 0x09,  /* 正常速度 */
-  VOICE_AVOID_ON    = 0x0A,  /* 语音“打开避障”：进入方向跟随 */
-  VOICE_AVOID_OFF   = 0x0B,  /* 语音“关闭避障”：退出方向跟随 */
+  VOICE_FOLLOW_DIR_ON  = 0x0A,  /* 开始方向跟随 */
+  VOICE_FOLLOW_DIR_OFF = 0x0B,  /* 关闭方向跟随 */
+  VOICE_FOLLOW_DIST_ON  = 0x0C, /* 开始定距跟随 */
+  VOICE_FOLLOW_DIST_OFF = 0x0D, /* 关闭定距跟随 */
   VOICE_ID_INVALID  = 0xFF
 } Voice_Id_t;
 

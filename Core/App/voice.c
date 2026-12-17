@@ -3,7 +3,7 @@
 #include "main.h"
 #include "uart.h"
 
-/* 最长命令 "AVOID_OFF" 9 字符，12 给终止符和杂散字节留余量。 */
+/* 最长命令 "DIST_OFF" 8 字符，12 给终止符和杂散字节留余量。 */
 #define VOICE_LINE_MAX 12U
 
 static uint8_t s_rx_byte;
@@ -66,17 +66,26 @@ static Voice_Id_t voice_match(const char *s, uint8_t len)
               (s[3] == 'M') && (s[4] == 'A') && (s[5] == 'L'))
              ? VOICE_SPEED_RESET : VOICE_ID_INVALID;
 
-    case 'A':
-      if ((len == 8U) && (s[1] == 'V') && (s[2] == 'O') && (s[3] == 'I') &&
-          (s[4] == 'D') && (s[5] == '_') && (s[6] == 'O') && (s[7] == 'N'))
+    case 'D':
+      if ((len == 6U) && (s[1] == 'I') && (s[2] == 'R') &&
+          (s[3] == '_') && (s[4] == 'O') && (s[5] == 'N'))
       {
-        return VOICE_AVOID_ON;
+        return VOICE_FOLLOW_DIR_ON;
       }
-      if ((len == 9U) && (s[1] == 'V') && (s[2] == 'O') && (s[3] == 'I') &&
-          (s[4] == 'D') && (s[5] == '_') && (s[6] == 'O') &&
-          (s[7] == 'F') && (s[8] == 'F'))
+      if ((len == 7U) && (s[1] == 'I') && (s[2] == 'R') &&
+          (s[3] == '_') && (s[4] == 'O') && (s[5] == 'F') && (s[6] == 'F'))
       {
-        return VOICE_AVOID_OFF;
+        return VOICE_FOLLOW_DIR_OFF;
+      }
+      if ((len == 7U) && (s[1] == 'I') && (s[2] == 'S') && (s[3] == 'T') &&
+          (s[4] == '_') && (s[5] == 'O') && (s[6] == 'N'))
+      {
+        return VOICE_FOLLOW_DIST_ON;
+      }
+      if ((len == 8U) && (s[1] == 'I') && (s[2] == 'S') && (s[3] == 'T') &&
+          (s[4] == '_') && (s[5] == 'O') && (s[6] == 'F') && (s[7] == 'F'))
+      {
+        return VOICE_FOLLOW_DIST_OFF;
       }
       return VOICE_ID_INVALID;
 

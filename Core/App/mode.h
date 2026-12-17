@@ -5,7 +5,7 @@
 
 #include "voice.h"
 
-/* 模式调度：停车、手动前后、循迹、弧线转向、超声波扫描方向跟随。 */
+/* 模式调度：停车、手动、循迹、弧线转向、方向跟随、定距跟随。 */
 
 #define MODE_SPEED_MIN        250
 #define MODE_SPEED_MAX        900
@@ -17,7 +17,7 @@
 #define MODE_ARC_MS           650U
 
 /*
- * 超声波扫描方向跟随（语音“打开避障”进入）。
+ * 超声波扫描方向跟随（语音“开始方向跟随”进入）。
  *
  * 舵机在车前扇区左右扫描，每个角度停稳后主动测距一次：
  *   - 取有效范围内最近回波的所在角度作为目标方向；
@@ -27,7 +27,8 @@
  *   - 距离只用于筛选目标和安全停车，不控制前进/后退速度；
  *   - 回波必须在 TARGET_MIN_MM～TARGET_MAX_MM 内才当作候选目标；
  *   - 启动或恢复需要目标 >= RESUME_ABOVE_MM；
- *   - 行进中目标 < STOP_BELOW_MM 立即进入停车状态，不后退；
+ *   - 正常前进中目标 < STOP_BELOW_MM 进入停车状态；
+ *   - 目标近到 4～10 cm：改为后退，已触发后退后保持到 15 cm 以上；
  *   - 15～20 cm 为回差区：停在这里不再起步，等手退到 20 cm 外再继续。
  *
  * 方向约定：
@@ -44,12 +45,16 @@
 
 #define MODE_FOLLOW_DIR_SETTLE_MS            80U
 #define MODE_FOLLOW_DIR_SAMPLE_TIMEOUT_MS    80U
-/* 目标检测窗口：10～70 cm；改上限为 1000U 可放宽到 100 cm。 */
-#define MODE_FOLLOW_DIR_TARGET_MIN_MM        100U
+/* 目标检测窗口：4～70 cm；留 1 cm 余量确保 5 cm 能可靠触发后退。 */
+#define MODE_FOLLOW_DIR_TARGET_MIN_MM        40U
 #define MODE_FOLLOW_DIR_TARGET_MAX_MM        700U
 /* 运行回差：低于 15 cm 停车；重新回到 20 cm 以上才恢复。 */
 #define MODE_FOLLOW_DIR_STOP_BELOW_MM        150U
 #define MODE_FOLLOW_DIR_RESUME_ABOVE_MM      200U
+/* 5～10 cm 近距保护：后退，距离回到 15 cm 以上后解除。 */
+#define MODE_FOLLOW_DIR_REVERSE_AT_MM        100U
+#define MODE_FOLLOW_DIR_REVERSE_UNTIL_MM     150U
+#define MODE_FOLLOW_DIR_REVERSE_SPEED        180
 
 /* 先给低速基础速度；若地面阻力大起不来，再逐步调大。 */
 #define MODE_FOLLOW_DIR_BASE_SPEED           200
@@ -58,6 +63,34 @@
 #define MODE_FOLLOW_DIR_TURN_MAX             160
 #define MODE_FOLLOW_DIR_TURN_DEADBAND_DEG    5
 
+/*
+ * 超声波定距直线跟随（语音“开始定距跟随”进入）。
+ *
+ * 舵机固定回中，只测正前方距离，目标距离 30 cm：
+ *   - 30 ± 3 cm：停车保持；
+ *   - 33～50 cm：正常速度前进；
+ *   - 超过 50 cm：随距离逐步提速，到 2.5 m 达到最高速度；
+ *   - 小于 27 cm：后退让开，越近后退越快；
+ *   - 超过 3 m、距离小于 3 cm 或连续 350 ms 无有效回波：停车等待。
+ *
+ * HC-SR04 标称量程 4 m，但手和小纸板在 4 m 处回波较弱，默认用 3 m 更稳；
+ * 如果使用大块平整纸板，可把 MODE_FOLLOW_DIST_MAX_MM 改为 4000U。
+ */
+#define MODE_FOLLOW_DIST_TARGET_MM           300U
+#define MODE_FOLLOW_DIST_DEADBAND_MM         30U
+#define MODE_FOLLOW_DIST_MIN_MM              30U
+#define MODE_FOLLOW_DIST_MAX_MM              3000U
+
+#define MODE_FOLLOW_DIST_NORMAL_FROM_MM      500U
+#define MODE_FOLLOW_DIST_RAMP_MM             2000U
+#define MODE_FOLLOW_DIST_NORMAL_SPEED        220
+#define MODE_FOLLOW_DIST_FAST_SPEED          520
+#define MODE_FOLLOW_DIST_REVERSE_MIN_SPEED   200
+#define MODE_FOLLOW_DIST_REVERSE_MAX_SPEED   280
+
+#define MODE_FOLLOW_DIST_SETTLE_MS           80U
+#define MODE_FOLLOW_DIST_LOST_MS             350U
+
 typedef enum
 {
   MODE_IDLE = 0,
@@ -65,6 +98,7 @@ typedef enum
   MODE_LINE,
   MODE_ARC,
   MODE_FOLLOW_DIR,
+  MODE_FOLLOW_DIST,
   MODE_COUNT
 } Car_Mode_t;
 
