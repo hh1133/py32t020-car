@@ -5,7 +5,7 @@
 
 #include "voice.h"
 
-/* 模式调度：停车、手动、循迹、弧线转向、方向跟随、定距跟随。 */
+/* 模式调度：停车、手动、循迹、弧线转向、方向、定距跟随、避障绕行。 */
 
 #define MODE_SPEED_MIN        250
 #define MODE_SPEED_MAX        900
@@ -91,6 +91,46 @@
 #define MODE_FOLLOW_DIST_SETTLE_MS           80U
 #define MODE_FOLLOW_DIST_LOST_MS             350U
 
+/*
+ * 超声波避障绕行（语音“开启避障”进入）。
+ *
+ * 没有陀螺仪和编码器，转向、绕行距离仍按时间估算：
+ *   直行 -> 确认障碍 -> 扫左右 -> 向空侧弧线转出 -> 前进绕开
+ *   -> 向反侧弧线回正 -> 观察内侧确认纸箱已过
+ *   -> 小角度向原车道回摆 -> 直行一小段 -> 回正继续直行。
+ *
+ * 回摆角度小于第一次绕行角度，目标是向原路线靠近而不是精确回线。
+ * 内侧确认用于避免固定时间过短或过长；仍假设绕行区域没有第二个障碍物。
+ * 下列速度和时长需按实车电池、地面和载重微调。
+ */
+#define MODE_AVOID_TRIGGER_MM                600U
+#define MODE_AVOID_CONFIRM_SAMPLES           2U
+#define MODE_AVOID_SETTLE_MS                 80U
+#define MODE_AVOID_SAMPLE_TIMEOUT_MS         80U
+#define MODE_AVOID_SCAN_LEFT_DEG             120U
+#define MODE_AVOID_SCAN_RIGHT_DEG            60U
+#define MODE_AVOID_OPEN_MM                   3000U
+#define MODE_AVOID_SIDE_MARGIN_MM            80U
+
+#define MODE_AVOID_DRIVE_SPEED               220
+#define MODE_AVOID_TURN_SPEED                360
+#define MODE_AVOID_TURN_RATE                 260
+#define MODE_AVOID_TURN_MS                   550U
+#define MODE_AVOID_PASS_SPEED                280
+#define MODE_AVOID_PASS_MS                   1200U
+
+/* 绕过后朝内侧看：连续测不到 40 cm 内的纸箱，才认为可以回摆。 */
+#define MODE_AVOID_INNER_NEAR_MM             400U
+#define MODE_AVOID_CLEAR_CONFIRM_SAMPLES     2U
+#define MODE_AVOID_CLEAR_SPEED               200
+#define MODE_AVOID_CLEAR_MIN_MS              600U
+#define MODE_AVOID_CLEAR_MAX_MS              3000U
+
+/* 小角度回摆，不再重复第一次的大角度和长距离。 */
+#define MODE_AVOID_RETURN_TURN_MS            300U
+#define MODE_AVOID_RETURN_SPEED              220
+#define MODE_AVOID_RETURN_RUN_MS             600U
+
 typedef enum
 {
   MODE_IDLE = 0,
@@ -99,6 +139,7 @@ typedef enum
   MODE_ARC,
   MODE_FOLLOW_DIR,
   MODE_FOLLOW_DIST,
+  MODE_AVOID,
   MODE_COUNT
 } Car_Mode_t;
 

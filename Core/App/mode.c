@@ -18,6 +18,22 @@ typedef enum
   FOLLOW_DIST_ACTIVE
 } follow_dist_phase_t;
 
+typedef enum
+{
+  AVOID_START = 0,
+  AVOID_DRIVE,
+  AVOID_SCAN_SETTLE,
+  AVOID_SCAN_MEASURE,
+  AVOID_TURN_OUT,
+  AVOID_PASS,
+  AVOID_TURN_BACK,
+  AVOID_CLEAR_SETTLE,
+  AVOID_CLEAR_CHECK,
+  AVOID_RETURN_TURN,
+  AVOID_RETURN_RUN,
+  AVOID_RETURN_STRAIGHTEN
+} avoid_state_t;
+
 typedef struct
 {
   uint16_t distance_mm;
@@ -48,6 +64,17 @@ static uint32_t s_fdist_last_valid_ms;
 static uint16_t s_fdist_distance_mm;
 static uint8_t s_fdist_have_distance;
 static int16_t s_fdist_speed;
+
+static avoid_state_t s_favoid_state;
+static uint32_t s_favoid_phase_ms;
+static uint32_t s_favoid_sample_seen;
+static uint8_t s_favoid_obstacle_count;
+static uint8_t s_favoid_scan_index;
+static uint16_t s_favoid_left_mm;
+static uint16_t s_favoid_right_mm;
+static int8_t s_favoid_dir;
+static int8_t s_favoid_last_dir;
+static uint8_t s_favoid_clear_far_count;
 
 static int16_t mode_gear_speed(uint8_t gear)
 {
@@ -480,6 +507,330 @@ static void mode_follow_dist_update(uint32_t now)
   (void)Ultrasonic_Request();
 }
 
+static uint8_t mode_avoid_scan_angle(uint8_t index)
+{
+  return (index == 0U) ? (uint8_t)MODE_AVOID_SCAN_LEFT_DEG
+                       : (uint8_t)MODE_AVOID_SCAN_RIGHT_DEG;
+}
+
+static void mode_avoid_resume_drive(uint32_t now)
+{
+  s_favoid_state = AVOID_DRIVE;
+  s_favoid_phase_ms = now;
+  s_favoid_sample_seen = Ultrasonic_GetSampleCount();
+  s_favoid_obstacle_count = 0U;
+}
+
+static void mode_avoid_begin_clear_check(uint32_t now)
+{
+  /*
+   * 向左绕完后纸箱在右边，应看右侧；向右绕则看左侧。
+   * 先停稳舵机，再慢速直行并观察纸箱何时离开内侧视野。
+   */
+  Servo_SetAngle((s_favoid_dir < 0)
+                 ? (uint8_t)MODE_AVOID_SCAN_RIGHT_DEG
+                 : (uint8_t)MODE_AVOID_SCAN_LEFT_DEG);
+  Motor_Stop();
+  s_favoid_clear_far_count = 0U;
+  s_favoid_sample_seen = Ultrasonic_GetSampleCount();
+  s_favoid_state = AVOID_CLEAR_SETTLE;
+  s_favoid_phase_ms = now;
+}
+
+static void mode_avoid_begin_return(uint32_t now)
+{
+  Servo_Center();
+  s_favoid_state = AVOID_RETURN_TURN;
+  s_favoid_phase_ms = now;
+}
+
+static void mode_avoid_choose_side(uint32_t now)
+{
+  int32_t left = (int32_t)s_favoid_left_mm;
+  int32_t right = (int32_t)s_favoid_right_mm;
+
+  if (left > (right + (int32_t)MODE_AVOID_SIDE_MARGIN_MM))
+  {
+    s_favoid_dir = -1;
+  }
+  else if (right > (left + (int32_t)MODE_AVOID_SIDE_MARGIN_MM))
+  {
+    s_favoid_dir = 1;
+  }
+  else
+  {
+    /* 两侧差不多空时左右交替，避免每次都被同一个边缘卡住。 */
+    s_favoid_dir = (s_favoid_last_dir >= 0) ? -1 : 1;
+  }
+
+  s_favoid_last_dir = s_favoid_dir;
+  Servo_Center();
+  s_favoid_state = AVOID_TURN_OUT;
+  s_favoid_phase_ms = now;
+}
+
+static void mode_avoid_begin_scan(uint32_t now)
+{
+  s_favoid_obstacle_count = 0U;
+  s_favoid_scan_index = 0U;
+  s_favoid_left_mm = MODE_AVOID_OPEN_MM;
+  s_favoid_right_mm = MODE_AVOID_OPEN_MM;
+
+  Motor_Stop();
+  Servo_SetAngle(mode_avoid_scan_angle(0U));
+  s_favoid_state = AVOID_SCAN_SETTLE;
+  s_favoid_phase_ms = now;
+}
+
+static void mode_avoid_finish_sample(uint8_t valid, uint16_t distance_mm,
+                                     uint32_t now)
+{
+  uint16_t result_mm = MODE_AVOID_OPEN_MM;
+
+  if ((valid != 0U) && (distance_mm < MODE_AVOID_OPEN_MM))
+  {
+    result_mm = distance_mm;
+  }
+
+  if (s_favoid_scan_index == 0U)
+  {
+    s_favoid_left_mm = result_mm;
+    s_favoid_scan_index = 1U;
+    Servo_SetAngle(mode_avoid_scan_angle(1U));
+    s_favoid_state = AVOID_SCAN_SETTLE;
+    s_favoid_phase_ms = now;
+  }
+  else
+  {
+    s_favoid_right_mm = result_mm;
+    mode_avoid_choose_side(now);
+  }
+}
+
+static void mode_avoid_start(uint32_t now)
+{
+  s_favoid_state = AVOID_START;
+  s_favoid_phase_ms = now;
+  s_favoid_sample_seen = Ultrasonic_GetSampleCount();
+  s_favoid_obstacle_count = 0U;
+  s_favoid_scan_index = 0U;
+  s_favoid_left_mm = MODE_AVOID_OPEN_MM;
+  s_favoid_right_mm = MODE_AVOID_OPEN_MM;
+  s_favoid_dir = 1;
+  s_favoid_last_dir = 1;
+  s_favoid_clear_far_count = 0U;
+
+  Motor_Stop();
+  Servo_Center();
+}
+
+static void mode_avoid_stop(void)
+{
+  s_favoid_state = AVOID_START;
+  s_favoid_phase_ms = 0U;
+  s_favoid_sample_seen = 0U;
+  s_favoid_obstacle_count = 0U;
+  s_favoid_scan_index = 0U;
+  s_favoid_dir = 1;
+  s_favoid_last_dir = 1;
+  s_favoid_clear_far_count = 0U;
+
+  Motor_Stop();
+  Servo_Center();
+}
+
+static void mode_avoid_update(uint32_t now)
+{
+  uint8_t valid;
+  uint16_t distance_mm;
+
+  switch (s_favoid_state)
+  {
+    case AVOID_START:
+      Motor_Stop();
+      if ((uint32_t)(now - s_favoid_phase_ms) >= MODE_AVOID_SETTLE_MS)
+      {
+        mode_avoid_resume_drive(now);
+      }
+      break;
+
+    case AVOID_DRIVE:
+      Motor_Drive((int16_t)MODE_AVOID_DRIVE_SPEED, 0);
+      if (Ultrasonic_GetSampleCount() != s_favoid_sample_seen)
+      {
+        s_favoid_sample_seen = Ultrasonic_GetSampleCount();
+        valid = Ultrasonic_IsValid();
+        distance_mm = Ultrasonic_GetDistanceMm();
+
+        if ((valid != 0U) &&
+            (distance_mm <= MODE_AVOID_TRIGGER_MM))
+        {
+          if (s_favoid_obstacle_count < 0xFFU)
+          {
+            s_favoid_obstacle_count++;
+          }
+        }
+        else
+        {
+          s_favoid_obstacle_count = 0U;
+        }
+
+        if (s_favoid_obstacle_count >= MODE_AVOID_CONFIRM_SAMPLES)
+        {
+          mode_avoid_begin_scan(now);
+          break;
+        }
+      }
+      (void)Ultrasonic_Request();
+      break;
+
+    case AVOID_SCAN_SETTLE:
+      Motor_Stop();
+      if ((uint32_t)(now - s_favoid_phase_ms) >= MODE_AVOID_SETTLE_MS)
+      {
+        s_favoid_sample_seen = Ultrasonic_GetSampleCount();
+        if (Ultrasonic_Request() != 0U)
+        {
+          s_favoid_state = AVOID_SCAN_MEASURE;
+          s_favoid_phase_ms = now;
+        }
+      }
+      break;
+
+    case AVOID_SCAN_MEASURE:
+      Motor_Stop();
+      if (Ultrasonic_GetSampleCount() != s_favoid_sample_seen)
+      {
+        s_favoid_sample_seen = Ultrasonic_GetSampleCount();
+        mode_avoid_finish_sample(Ultrasonic_IsValid(),
+                                 Ultrasonic_GetDistanceMm(), now);
+      }
+      else if ((uint32_t)(now - s_favoid_phase_ms) >=
+               MODE_AVOID_SAMPLE_TIMEOUT_MS)
+      {
+        mode_avoid_finish_sample(0U, ULTRA_NO_ECHO_MM, now);
+      }
+      break;
+
+    case AVOID_TURN_OUT:
+      /*
+       * 两个轮子都向前，只靠差速转弯；比单轮反转的原地转更不容易卡住，
+       * 也能让“转出去”和后面的“转回来”更明显。
+       */
+      Motor_Drive((int16_t)MODE_AVOID_TURN_SPEED,
+                  (int16_t)(s_favoid_dir * MODE_AVOID_TURN_RATE));
+      if ((uint32_t)(now - s_favoid_phase_ms) >= MODE_AVOID_TURN_MS)
+      {
+        s_favoid_state = AVOID_PASS;
+        s_favoid_phase_ms = now;
+      }
+      break;
+
+    case AVOID_PASS:
+      Motor_Drive((int16_t)MODE_AVOID_PASS_SPEED, 0);
+      if ((uint32_t)(now - s_favoid_phase_ms) >= MODE_AVOID_PASS_MS)
+      {
+        s_favoid_state = AVOID_TURN_BACK;
+        s_favoid_phase_ms = now;
+      }
+      break;
+
+    case AVOID_TURN_BACK:
+      /* 必须执行的另一侧弧线转弯，把车头转回与原来大致平行的方向。 */
+      Motor_Drive((int16_t)MODE_AVOID_TURN_SPEED,
+                  (int16_t)(-s_favoid_dir * MODE_AVOID_TURN_RATE));
+      if ((uint32_t)(now - s_favoid_phase_ms) >= MODE_AVOID_TURN_MS)
+      {
+        mode_avoid_begin_clear_check(now);
+      }
+      break;
+
+    case AVOID_CLEAR_SETTLE:
+      Motor_Stop();
+      if ((uint32_t)(now - s_favoid_phase_ms) >= MODE_AVOID_SETTLE_MS)
+      {
+        s_favoid_sample_seen = Ultrasonic_GetSampleCount();
+        s_favoid_clear_far_count = 0U;
+        s_favoid_state = AVOID_CLEAR_CHECK;
+        s_favoid_phase_ms = now;
+      }
+      break;
+
+    case AVOID_CLEAR_CHECK:
+      Motor_Drive((int16_t)MODE_AVOID_CLEAR_SPEED, 0);
+
+      if (Ultrasonic_GetSampleCount() != s_favoid_sample_seen)
+      {
+        s_favoid_sample_seen = Ultrasonic_GetSampleCount();
+        valid = Ultrasonic_IsValid();
+        distance_mm = Ultrasonic_GetDistanceMm();
+
+        if ((valid != 0U) && (distance_mm <= MODE_AVOID_INNER_NEAR_MM))
+        {
+          s_favoid_clear_far_count = 0U;
+        }
+        else if (s_favoid_clear_far_count < 0xFFU)
+        {
+          s_favoid_clear_far_count++;
+        }
+      }
+
+      if ((((uint32_t)(now - s_favoid_phase_ms) >=
+            MODE_AVOID_CLEAR_MIN_MS) &&
+           (s_favoid_clear_far_count >=
+            MODE_AVOID_CLEAR_CONFIRM_SAMPLES)) ||
+          ((uint32_t)(now - s_favoid_phase_ms) >=
+           MODE_AVOID_CLEAR_MAX_MS))
+      {
+        mode_avoid_begin_return(now);
+      }
+      else
+      {
+        (void)Ultrasonic_Request();
+      }
+      break;
+
+    case AVOID_RETURN_TURN:
+      /* 向原车道小角度转回。 */
+      Motor_Drive((int16_t)MODE_AVOID_TURN_SPEED,
+                  (int16_t)(-s_favoid_dir * MODE_AVOID_TURN_RATE));
+      if ((uint32_t)(now - s_favoid_phase_ms) >=
+          MODE_AVOID_RETURN_TURN_MS)
+      {
+        s_favoid_state = AVOID_RETURN_RUN;
+        s_favoid_phase_ms = now;
+      }
+      break;
+
+    case AVOID_RETURN_RUN:
+      Motor_Drive((int16_t)MODE_AVOID_RETURN_SPEED, 0);
+      if ((uint32_t)(now - s_favoid_phase_ms) >=
+          MODE_AVOID_RETURN_RUN_MS)
+      {
+        s_favoid_state = AVOID_RETURN_STRAIGHTEN;
+        s_favoid_phase_ms = now;
+      }
+      break;
+
+    case AVOID_RETURN_STRAIGHTEN:
+      /* 与回摆相同的时长反向转回，恢复直线行驶。 */
+      Motor_Drive((int16_t)MODE_AVOID_TURN_SPEED,
+                  (int16_t)(s_favoid_dir * MODE_AVOID_TURN_RATE));
+      if ((uint32_t)(now - s_favoid_phase_ms) >=
+          MODE_AVOID_RETURN_TURN_MS)
+      {
+        mode_avoid_resume_drive(now);
+      }
+      break;
+
+    default:
+      s_favoid_state = AVOID_START;
+      s_favoid_phase_ms = now;
+      Motor_Stop();
+      break;
+  }
+}
+
 void Mode_Init(void)
 {
   s_mode = MODE_IDLE;
@@ -504,6 +855,17 @@ void Mode_Init(void)
   s_fdist_distance_mm = ULTRA_NO_ECHO_MM;
   s_fdist_have_distance = 0U;
   s_fdist_speed = 0;
+
+  s_favoid_state = AVOID_START;
+  s_favoid_phase_ms = 0U;
+  s_favoid_sample_seen = 0U;
+  s_favoid_obstacle_count = 0U;
+  s_favoid_scan_index = 0U;
+  s_favoid_left_mm = MODE_AVOID_OPEN_MM;
+  s_favoid_right_mm = MODE_AVOID_OPEN_MM;
+  s_favoid_dir = 1;
+  s_favoid_last_dir = 1;
+  s_favoid_clear_far_count = 0U;
 
   Servo_Init();
   Ultrasonic_Init();
@@ -530,6 +892,10 @@ void Mode_Set(Car_Mode_t mode)
   if ((s_mode == MODE_FOLLOW_DIST) && (mode != MODE_FOLLOW_DIST))
   {
     mode_follow_dist_stop();
+  }
+  if ((s_mode == MODE_AVOID) && (mode != MODE_AVOID))
+  {
+    mode_avoid_stop();
   }
 
   s_mode = mode;
@@ -561,6 +927,11 @@ void Mode_Set(Car_Mode_t mode)
     case MODE_FOLLOW_DIST:
       now = HAL_GetTick();
       mode_follow_dist_start(now);
+      break;
+
+    case MODE_AVOID:
+      now = HAL_GetTick();
+      mode_avoid_start(now);
       break;
 
     default:
@@ -599,6 +970,10 @@ void Mode_Update(void)
 
     case MODE_FOLLOW_DIST:
       mode_follow_dist_update(HAL_GetTick());
+      break;
+
+    case MODE_AVOID:
+      mode_avoid_update(HAL_GetTick());
       break;
 
     default:
@@ -667,6 +1042,14 @@ void Mode_HandleVoice(Voice_Id_t id)
       break;
 
     case VOICE_FOLLOW_DIST_OFF:
+      Mode_Set(MODE_IDLE);
+      break;
+
+    case VOICE_AVOID_ON:
+      Mode_Set(MODE_AVOID);
+      break;
+
+    case VOICE_AVOID_OFF:
       Mode_Set(MODE_IDLE);
       break;
 

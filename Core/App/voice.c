@@ -89,6 +89,20 @@ static Voice_Id_t voice_match(const char *s, uint8_t len)
       }
       return VOICE_ID_INVALID;
 
+    case 'A':
+      if ((len == 8U) && (s[1] == 'V') && (s[2] == 'O') && (s[3] == 'I') &&
+          (s[4] == 'D') && (s[5] == '_') && (s[6] == 'O') && (s[7] == 'N'))
+      {
+        return VOICE_AVOID_ON;
+      }
+      if ((len == 9U) && (s[1] == 'V') && (s[2] == 'O') && (s[3] == 'I') &&
+          (s[4] == 'D') && (s[5] == '_') && (s[6] == 'O') &&
+          (s[7] == 'F') && (s[8] == 'F'))
+      {
+        return VOICE_AVOID_OFF;
+      }
+      return VOICE_ID_INVALID;
+
     default:
       return VOICE_ID_INVALID;
   }
