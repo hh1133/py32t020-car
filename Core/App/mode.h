@@ -88,6 +88,13 @@
 #define MODE_FOLLOW_DIST_REVERSE_MIN_SPEED   200
 #define MODE_FOLLOW_DIST_REVERSE_MAX_SPEED   280
 
+/*
+ * 实际速度超过正常速度时播报一次“我来啦”。已播报后须回到正常速度并
+ * 保持 NORMAL_MS，且距上一声满 MIN_INTERVAL_MS，才允许下一次提速播报。
+ */
+#define MODE_FOLLOW_DIST_PROMPT_NORMAL_MS        600U
+#define MODE_FOLLOW_DIST_PROMPT_MIN_INTERVAL_MS  1500U
+
 #define MODE_FOLLOW_DIST_SETTLE_MS           80U
 #define MODE_FOLLOW_DIST_LOST_MS             350U
 

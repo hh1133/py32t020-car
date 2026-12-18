@@ -13,6 +13,8 @@
  *   - 单片机 -> ASR-PRO："SPEAK_A"（不加换行，通知播放“滴”）。
  * 舵机回正：
  *   - ASR-PRO -> 单片机："CENTER"（CR/LF 结尾）。
+ * 定距跟随提速：
+ *   - 单片机 -> ASR-PRO："SPEAK_GO"（不加换行，通知播放“我来啦”）。
  */
 
 typedef enum
@@ -58,6 +60,9 @@ void Voice_SpeakParkExit(void);
 
 /* 超声波调试提示进入 20 cm 范围时，通知 ASR-PRO 播报“滴”。 */
 void Voice_SpeakA(void);
+
+/* 定距跟随进入提速阶段时，通知 ASR-PRO 播报“我来啦”。 */
+void Voice_SpeakFollowFast(void);
 
 /*
  * 由循迹模块每完成一圈调用，通知 ASR-PRO 播报“第一圈”…“第九圈”。

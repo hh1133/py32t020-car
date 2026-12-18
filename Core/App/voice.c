@@ -17,6 +17,7 @@ static uint8_t s_len;
 /* ASR-PRO 串口接收块按完整字符串比对，发送时不加换行。 */
 static uint8_t s_park_exit_prompt[] = "SPEAK_OUT";
 static uint8_t s_ultrasonic_alert_prompt[] = "SPEAK_A";
+static uint8_t s_follow_fast_prompt[] = "SPEAK_GO";
 #define VOICE_LAP_MAX 9U
 
 /*
@@ -251,6 +252,13 @@ void Voice_SpeakA(void)
 {
   (void)HAL_UART_Transmit(&huart2, s_ultrasonic_alert_prompt,
                           (uint16_t)(sizeof(s_ultrasonic_alert_prompt) - 1U),
+                          50U);
+}
+
+void Voice_SpeakFollowFast(void)
+{
+  (void)HAL_UART_Transmit(&huart2, s_follow_fast_prompt,
+                          (uint16_t)(sizeof(s_follow_fast_prompt) - 1U),
                           50U);
 }
 

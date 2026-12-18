@@ -98,6 +98,10 @@ static uint32_t s_fdist_last_valid_ms;
 static uint16_t s_fdist_distance_mm;
 static uint8_t s_fdist_have_distance;
 static int16_t s_fdist_speed;
+static uint8_t s_fdist_prompt_latched;
+static uint8_t s_fdist_normal_active;
+static uint32_t s_fdist_normal_since_ms;
+static uint32_t s_fdist_prompt_last_ms;
 
 static avoid_state_t s_favoid_state;
 static uint32_t s_favoid_phase_ms;
@@ -471,6 +475,41 @@ static void mode_follow_dist_apply_drive(void)
   }
 }
 
+static void mode_follow_dist_update_prompt(uint32_t now)
+{
+  if (s_fdist_speed > (int16_t)MODE_FOLLOW_DIST_NORMAL_SPEED)
+  {
+    s_fdist_normal_active = 0U;
+
+    if ((s_fdist_prompt_latched == 0U) &&
+        ((uint32_t)(now - s_fdist_prompt_last_ms) >=
+         MODE_FOLLOW_DIST_PROMPT_MIN_INTERVAL_MS))
+    {
+      Voice_SpeakFollowFast();
+      s_fdist_prompt_latched = 1U;
+      s_fdist_prompt_last_ms = now;
+    }
+    return;
+  }
+
+  if (s_fdist_prompt_latched != 0U)
+  {
+    if (s_fdist_normal_active == 0U)
+    {
+      s_fdist_normal_active = 1U;
+      s_fdist_normal_since_ms = now;
+    }
+    else if (((uint32_t)(now - s_fdist_normal_since_ms) >=
+              MODE_FOLLOW_DIST_PROMPT_NORMAL_MS) &&
+             ((uint32_t)(now - s_fdist_prompt_last_ms) >=
+              MODE_FOLLOW_DIST_PROMPT_MIN_INTERVAL_MS))
+    {
+      s_fdist_prompt_latched = 0U;
+      s_fdist_normal_active = 0U;
+    }
+  }
+}
+
 static void mode_follow_dist_stop(void)
 {
   s_fdist_have_distance = 0U;
@@ -542,6 +581,11 @@ static void mode_follow_dist_start(uint32_t now)
   s_fdist_distance_mm = ULTRA_NO_ECHO_MM;
   s_fdist_have_distance = 0U;
   s_fdist_speed = 0;
+  s_fdist_prompt_latched = 0U;
+  s_fdist_normal_active = 0U;
+  s_fdist_normal_since_ms = now;
+  s_fdist_prompt_last_ms =
+    now - MODE_FOLLOW_DIST_PROMPT_MIN_INTERVAL_MS;
 
   Motor_Stop();
   Servo_Center();
@@ -579,6 +623,7 @@ static void mode_follow_dist_update(uint32_t now)
   }
 
   mode_follow_dist_apply_drive();
+  mode_follow_dist_update_prompt(now);
   (void)Ultrasonic_Request();
 }
 
@@ -1607,6 +1652,10 @@ void Mode_Init(void)
   s_fdist_distance_mm = ULTRA_NO_ECHO_MM;
   s_fdist_have_distance = 0U;
   s_fdist_speed = 0;
+  s_fdist_prompt_latched = 0U;
+  s_fdist_normal_active = 0U;
+  s_fdist_normal_since_ms = 0U;
+  s_fdist_prompt_last_ms = 0U;
 
   s_favoid_state = AVOID_START;
   s_favoid_phase_ms = 0U;
