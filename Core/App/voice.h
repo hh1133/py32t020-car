@@ -11,6 +11,8 @@
  * 超声波调试提示的串口约定：
  *   - ASR-PRO -> 单片机："ULTRA_ON" / "ULTRA_OFF"（CR/LF 结尾）；
  *   - 单片机 -> ASR-PRO："SPEAK_A"（不加换行，通知播放“滴”）。
+ * 舵机回正：
+ *   - ASR-PRO -> 单片机："CENTER"（CR/LF 结尾）。
  */
 
 typedef enum
@@ -35,6 +37,7 @@ typedef enum
   VOICE_PARK_IN      = 0x12,  /* 倒车入库 */
   VOICE_ULTRA_ON     = 0x13,  /* 开启超声波调试提示 */
   VOICE_ULTRA_OFF    = 0x14,  /* 关闭超声波调试提示 */
+  VOICE_SERVO_CENTER = 0x15,  /* 超声波回正：仅舵机回中 */
   VOICE_ID_INVALID  = 0xFF
 } Voice_Id_t;
 

@@ -1912,6 +1912,17 @@ void Mode_HandleVoice(Voice_Id_t id)
       Ultrasonic_DebugSetEnabled(0U);
       break;
 
+    case VOICE_SERVO_CENTER:
+      /*
+       * 只让舵机回中；自动扫描模式正在占用舵机时忽略，避免把斜向测距
+       * 强行改成朝前而影响跟随或避障判断。不调用 Mode_Set，不停止电机。
+       */
+      if (Mode_IsUltrasonicActive() == 0U)
+      {
+        Servo_Center();
+      }
+      break;
+
     default:
       break;
   }

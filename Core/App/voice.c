@@ -41,6 +41,11 @@ static Voice_Id_t voice_match(const char *s, uint8_t len)
       return ((len == 4U) && (s[1] == 'A') && (s[2] == 'C') && (s[3] == 'K'))
              ? VOICE_BACK : VOICE_ID_INVALID;
 
+    case 'C':
+      return ((len == 6U) && (s[1] == 'E') && (s[2] == 'N') &&
+              (s[3] == 'T') && (s[4] == 'E') && (s[5] == 'R'))
+             ? VOICE_SERVO_CENTER : VOICE_ID_INVALID;
+
     case 'L':
       return ((len == 4U) && (s[1] == 'E') && (s[2] == 'F') && (s[3] == 'T'))
              ? VOICE_LEFT : VOICE_ID_INVALID;
