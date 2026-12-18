@@ -28,6 +28,7 @@ typedef enum
   VOICE_AVOID_OFF    = 0x0F,  /* 关闭避障 */
   VOICE_ORBIT_ON     = 0x10,  /* 开始环绕障碍 */
   VOICE_ORBIT_OFF    = 0x11,  /* 关闭环绕障碍 */
+  VOICE_PARK_IN      = 0x12,  /* 倒车入库 */
   VOICE_ID_INVALID  = 0xFF
 } Voice_Id_t;
 
@@ -42,5 +43,14 @@ uint8_t Voice_Pop(Voice_Id_t *id);
 /* 由 uart.c 的 UART2 完成/错误回调调用，应用层不要直接调。 */
 void Voice_RxIsr(void);
 void Voice_ErrIsr(void);
+
+/* 由泊车流程在停稳满 3 s 后调用，通知 ASR-PRO 播报“出库”。 */
+void Voice_SpeakParkExit(void);
+
+/*
+ * 由循迹模块每完成一圈调用，通知 ASR-PRO 播报“第一圈”…“第九圈”。
+ * 超过第九圈的计数仍保留，但不再发送播报词条。
+ */
+void Voice_SpeakLap(uint16_t lap);
 
 #endif

@@ -14,6 +14,10 @@ static volatile uint8_t s_tail;
 static char s_line[VOICE_LINE_MAX];
 static uint8_t s_len;
 
+/* ASR-PRO 串口接收块按完整字符串比对，发送时不加换行。 */
+static uint8_t s_park_exit_prompt[] = "SPEAK_OUT";
+#define VOICE_LAP_MAX 9U
+
 /*
  * 精确匹配完整命令，避免串口噪声误触发动作。模块固定发大写。
  */
@@ -118,6 +122,12 @@ static Voice_Id_t voice_match(const char *s, uint8_t len)
       }
       return VOICE_ID_INVALID;
 
+    case 'P':
+      return ((len == 7U) && (s[1] == 'A') && (s[2] == 'R') &&
+              (s[3] == 'K') && (s[4] == '_') && (s[5] == 'I') &&
+              (s[6] == 'N'))
+             ? VOICE_PARK_IN : VOICE_ID_INVALID;
+
     default:
       return VOICE_ID_INVALID;
   }
@@ -207,4 +217,24 @@ void Voice_ErrIsr(void)
   s_len = 0U;
 
   (void)HAL_UART_Receive_IT(&huart2, &s_rx_byte, 1U);
+}
+
+void Voice_SpeakParkExit(void)
+{
+  (void)HAL_UART_Transmit(&huart2, s_park_exit_prompt,
+                          (uint16_t)(sizeof(s_park_exit_prompt) - 1U),
+                          50U);
+}
+
+void Voice_SpeakLap(uint16_t lap)
+{
+  char token[] = "LAP_0";
+
+  if ((lap == 0U) || (lap > VOICE_LAP_MAX))
+  {
+    return;
+  }
+
+  token[4] = (char)('0' + (char)lap);
+  (void)HAL_UART_Transmit(&huart2, (uint8_t *)token, 5U, 50U);
 }

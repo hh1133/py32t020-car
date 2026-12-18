@@ -51,6 +51,19 @@ typedef enum
   ORBIT_FAULT
 } orbit_state_t;
 
+typedef enum
+{
+  PARK_FORWARD = 0,
+  PARK_REVERSE_SETTLE,
+  PARK_REVERSE_ARC,
+  PARK_REVERSE_STRAIGHT,
+  PARK_HOLD,
+  PARK_SPEAK_WAIT,
+  PARK_EXIT_FORWARD,
+  PARK_EXIT_ARC,
+  PARK_EXIT_STRAIGHT
+} park_state_t;
+
 typedef struct
 {
   uint16_t distance_mm;
@@ -104,6 +117,9 @@ static uint8_t s_forbit_leg;
 static uint8_t s_forbit_inner_seen;
 static uint8_t s_forbit_inner_lost_count;
 static uint32_t s_forbit_inner_lost_ms;
+
+static park_state_t s_fpark_state;
+static uint32_t s_fpark_phase_ms;
 
 static const uint16_t s_orbit_side_ms[4] =
 {
@@ -900,6 +916,12 @@ static void mode_orbit_stop(void)
   s_forbit_inner_lost_count = 0U;
   s_forbit_inner_lost_ms = 0U;
 
+  s_fpark_state = PARK_FORWARD;
+  s_fpark_phase_ms = 0U;
+  s_forbit_inner_seen = 0U;
+  s_forbit_inner_lost_count = 0U;
+  s_forbit_inner_lost_ms = 0U;
+
   Motor_Stop();
   Servo_Center();
 }
@@ -1350,6 +1372,128 @@ static void mode_orbit_update(uint32_t now)
   }
 }
 
+static void mode_park_stop(void)
+{
+  s_fpark_state = PARK_FORWARD;
+  s_fpark_phase_ms = 0U;
+
+  Motor_Stop();
+}
+
+static void mode_park_start(uint32_t now)
+{
+  mode_park_stop();
+  s_fpark_state = PARK_FORWARD;
+  s_fpark_phase_ms = now;
+}
+
+static void mode_park_update(uint32_t now)
+{
+  switch (s_fpark_state)
+  {
+    case PARK_FORWARD:
+      Motor_Drive((int16_t)MODE_PARK_FORWARD_SPEED, 0);
+      if ((uint32_t)(now - s_fpark_phase_ms) >=
+          MODE_PARK_FORWARD_MS)
+      {
+        Motor_Stop();
+        s_fpark_state = PARK_REVERSE_SETTLE;
+        s_fpark_phase_ms = now;
+      }
+      break;
+
+    case PARK_REVERSE_SETTLE:
+      Motor_Stop();
+      if ((uint32_t)(now - s_fpark_phase_ms) >=
+          MODE_PARK_REVERSE_SETTLE_MS)
+      {
+        s_fpark_state = PARK_REVERSE_ARC;
+        s_fpark_phase_ms = now;
+      }
+      break;
+
+    case PARK_REVERSE_ARC:
+      Motor_Drive(-(int16_t)MODE_PARK_REVERSE_SPEED,
+                  -(int16_t)MODE_PARK_REVERSE_TURN);
+      if ((uint32_t)(now - s_fpark_phase_ms) >=
+          MODE_PARK_REVERSE_ARC_MS)
+      {
+        Motor_Stop();
+        s_fpark_state = PARK_REVERSE_STRAIGHT;
+        s_fpark_phase_ms = now;
+      }
+      break;
+
+    case PARK_REVERSE_STRAIGHT:
+      Motor_Drive(-(int16_t)MODE_PARK_REVERSE_STRAIGHT_SPEED, 0);
+      if ((uint32_t)(now - s_fpark_phase_ms) >=
+          MODE_PARK_REVERSE_STRAIGHT_MS)
+      {
+        Motor_Stop();
+        s_fpark_state = PARK_HOLD;
+        s_fpark_phase_ms = now;
+      }
+      break;
+
+    case PARK_HOLD:
+      Motor_Stop();
+      if ((uint32_t)(now - s_fpark_phase_ms) >=
+          MODE_PARK_HOLD_MS)
+      {
+        Voice_SpeakParkExit();
+        s_fpark_state = PARK_SPEAK_WAIT;
+        s_fpark_phase_ms = now;
+      }
+      break;
+
+    case PARK_SPEAK_WAIT:
+      Motor_Stop();
+      if ((uint32_t)(now - s_fpark_phase_ms) >=
+          MODE_PARK_SPEAK_WAIT_MS)
+      {
+        s_fpark_state = PARK_EXIT_FORWARD;
+        s_fpark_phase_ms = now;
+      }
+      break;
+
+    case PARK_EXIT_FORWARD:
+      Motor_Drive((int16_t)MODE_PARK_EXIT_FORWARD_SPEED, 0);
+      if ((uint32_t)(now - s_fpark_phase_ms) >=
+          MODE_PARK_EXIT_FORWARD_MS)
+      {
+        Motor_Stop();
+        s_fpark_state = PARK_EXIT_ARC;
+        s_fpark_phase_ms = now;
+      }
+      break;
+
+    case PARK_EXIT_ARC:
+      Motor_Drive((int16_t)MODE_PARK_EXIT_TURN_SPEED,
+                  -(int16_t)MODE_PARK_EXIT_TURN_RATE);
+      if ((uint32_t)(now - s_fpark_phase_ms) >=
+          MODE_PARK_EXIT_ARC_MS)
+      {
+        Motor_Stop();
+        s_fpark_state = PARK_EXIT_STRAIGHT;
+        s_fpark_phase_ms = now;
+      }
+      break;
+
+    case PARK_EXIT_STRAIGHT:
+      Motor_Drive((int16_t)MODE_PARK_EXIT_STRAIGHT_SPEED, 0);
+      if ((uint32_t)(now - s_fpark_phase_ms) >=
+          MODE_PARK_EXIT_STRAIGHT_MS)
+      {
+        Mode_Set(MODE_IDLE);
+      }
+      break;
+
+    default:
+      mode_park_stop();
+      break;
+  }
+}
+
 void Mode_Init(void)
 {
   s_mode = MODE_IDLE;
@@ -1429,6 +1573,10 @@ void Mode_Set(Car_Mode_t mode)
   {
     mode_orbit_stop();
   }
+  if ((s_mode == MODE_PARK) && (mode != MODE_PARK))
+  {
+    mode_park_stop();
+  }
 
   s_mode = mode;
 
@@ -1469,6 +1617,11 @@ void Mode_Set(Car_Mode_t mode)
     case MODE_ORBIT:
       now = HAL_GetTick();
       mode_orbit_start(now);
+      break;
+
+    case MODE_PARK:
+      now = HAL_GetTick();
+      mode_park_start(now);
       break;
 
     default:
@@ -1515,6 +1668,10 @@ void Mode_Update(void)
 
     case MODE_ORBIT:
       mode_orbit_update(HAL_GetTick());
+      break;
+
+    case MODE_PARK:
+      mode_park_update(HAL_GetTick());
       break;
 
     default:
@@ -1606,6 +1763,16 @@ void Mode_HandleVoice(Voice_Id_t id)
       if (s_mode == MODE_ORBIT)
       {
         Mode_Set(MODE_IDLE);
+      }
+      break;
+
+    case VOICE_PARK_IN:
+      if ((s_mode == MODE_IDLE) ||
+          ((s_mode == MODE_MANUAL) && (s_dir > 0)) ||
+          ((s_mode == MODE_ORBIT) &&
+           (s_forbit_state == ORBIT_EXIT_DRIVE)))
+      {
+        Mode_Set(MODE_PARK);
       }
       break;
 

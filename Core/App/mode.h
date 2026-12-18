@@ -5,7 +5,7 @@
 
 #include "voice.h"
 
-/* 模式调度：停车、手动、循迹、弧线转向、方向、定距跟随、避障、环绕障碍。 */
+/* 模式调度：停车、手动、循迹、弧线转向、方向、定距跟随、避障、环绕、泊车。 */
 
 #define MODE_SPEED_MIN        250
 #define MODE_SPEED_MAX        900
@@ -198,7 +198,7 @@
 #define MODE_ORBIT_SIDE_MS_THIRD              1400U
 #define MODE_ORBIT_SIDE_MS_FOURTH             1400U
 /* 第四角左转结束后，直行这么久再执行出口右转。 */
-#define MODE_ORBIT_EXIT_GAP_MS                300U
+#define MODE_ORBIT_EXIT_GAP_MS                600U
 
 #define MODE_ORBIT_SIDE_TOO_CLOSE_MM          120U
 #define MODE_ORBIT_SIDE_CLOSE_SAMPLES         2U
@@ -206,6 +206,39 @@
 #define MODE_ORBIT_EXIT_SPEED                 220
 #define MODE_ORBIT_EXIT_STOP_MM               180U
 #define MODE_ORBIT_EXIT_CONFIRM_SAMPLES       2U
+
+/*
+ * 倒车入库与异侧出库（语音“倒车入库”进入）。
+ *
+ * 第一版是纯动作演示，不识别车位、不使用超声波：
+ *   继续前进 -> 停稳换向 -> 倒车并转向 -> 倒车直行 -> 停 3 s
+ *   -> 通知 ASR-PRO 播报“出库” -> 等 0.5 s -> 前进直行出位
+ *   -> 前进转向 -> 直行一小段 -> 停车回空闲。
+ *
+ * 以进入前直行方向为基准，选择右侧车位：倒车弧线让车头转到与原方向
+ * 约 +90°，车头指向原直线；出库前进时向左转约 90°，最终方向约为
+ * 原方向的 +180°。所有 *_MS 都是待实车标定的初始值。
+ */
+#define MODE_PARK_FORWARD_SPEED               220
+#define MODE_PARK_FORWARD_MS                  1200U
+#define MODE_PARK_REVERSE_SETTLE_MS           200U
+#define MODE_PARK_REVERSE_SPEED               360
+#define MODE_PARK_REVERSE_TURN                260
+/* 700 ms 实车入库略超过 90°，与出库弧线统一先用 630 ms 试标定。 */
+#define MODE_PARK_REVERSE_ARC_MS              630U
+#define MODE_PARK_REVERSE_STRAIGHT_SPEED      220
+#define MODE_PARK_REVERSE_STRAIGHT_MS         800U
+#define MODE_PARK_HOLD_MS                     3000U
+#define MODE_PARK_SPEAK_WAIT_MS               500U
+#define MODE_PARK_EXIT_FORWARD_SPEED          220
+/* 播报后先直行出位，实车 600 ms 偏长，先缩到 300 ms。 */
+#define MODE_PARK_EXIT_FORWARD_MS             300U
+#define MODE_PARK_EXIT_TURN_SPEED             360
+#define MODE_PARK_EXIT_TURN_RATE              260
+/* 出库左转实车微调：760 ms 基础上再增加 5 ms。 */
+#define MODE_PARK_EXIT_ARC_MS                 765U
+#define MODE_PARK_EXIT_STRAIGHT_SPEED         220
+#define MODE_PARK_EXIT_STRAIGHT_MS            1200U
 
 typedef enum
 {
@@ -217,6 +250,7 @@ typedef enum
   MODE_FOLLOW_DIST,
   MODE_AVOID,
   MODE_ORBIT,
+  MODE_PARK,
   MODE_COUNT
 } Car_Mode_t;
 

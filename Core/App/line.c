@@ -2,6 +2,7 @@
 
 #include "main.h"
 #include "motor.h"
+#include "voice.h"
 
 static const uint16_t s_pin[4] =
 {
@@ -42,6 +43,10 @@ static int16_t s_last_speed;
 static uint32_t s_lost_since;
 static uint32_t s_recover_start;
 static int16_t s_turn;
+static uint16_t s_lap_count;
+static uint8_t s_lap_latched;
+static uint8_t s_lap_ref_set;
+static uint8_t s_lap_cross_count;
 
 static GPIO_TypeDef *line_port(uint8_t i)
 {
@@ -175,10 +180,16 @@ void Line_Init(void)
   s_lost_since = 0U;
   s_recover_start = 0U;
   s_turn = 0;
+  s_lap_count = 0U;
+  s_lap_latched = 0U;
+  s_lap_ref_set = 0U;
+  s_lap_cross_count = 0U;
 }
 
 void Line_Start(void)
 {
+  uint8_t raw = line_read_instant();
+
   s_running = 1U;
   s_lost_active = 0U;
   s_recover = 0U;
@@ -188,6 +199,15 @@ void Line_Start(void)
   s_last_speed = LINE_SPEED_STRAIGHT;
   s_lost_since = 0U;
   s_turn = 0;
+  s_lap_count = 0U;
+  s_lap_cross_count = 0U;
+
+  /*
+   * 起步就在十字上：把当前位置直接作为参考点。
+   * 起步不在十字上：第一次遇到的全黑十字会在 Line_Update() 里设为参考点。
+   */
+  s_lap_latched = (raw == 0x0FU) ? 1U : 0U;
+  s_lap_ref_set = (raw == 0x0FU) ? 1U : 0U;
   Motor_Stop();
 }
 
@@ -202,6 +222,9 @@ void Line_Stop(void)
   s_last_speed = LINE_SPEED_STRAIGHT;
   s_lost_since = 0U;
   s_turn = 0;
+  s_lap_latched = 0U;
+  s_lap_ref_set = 0U;
+  s_lap_cross_count = 0U;
   Motor_Stop();
 }
 
@@ -248,6 +271,39 @@ void Line_Update(void)
   if (s_running == 0U)
   {
     return;
+  }
+
+  /*
+   * 记圈只看去抖后的 LINE_FULL。第一次全黑只同步参考十字，不计圈；
+   * 之后每两次全黑计一圈。压在十字上继续走时保持 latched，不重复累加。
+   */
+  if (s_state == LINE_FULL)
+  {
+    if (s_lap_latched == 0U)
+    {
+      s_lap_latched = 1U;
+
+      if (s_lap_ref_set == 0U)
+      {
+        /* 第一个遇到的十字只作参考，不播报。 */
+        s_lap_ref_set = 1U;
+        s_lap_cross_count = 0U;
+      }
+      else
+      {
+        s_lap_cross_count++;
+        if (s_lap_cross_count >= 2U)
+        {
+          s_lap_cross_count = 0U;
+          s_lap_count++;
+          Voice_SpeakLap(s_lap_count);
+        }
+      }
+    }
+  }
+  else
+  {
+    s_lap_latched = 0U;
   }
 
   if (s_state != LINE_LOST)
@@ -509,4 +565,9 @@ void Line_Update(void)
       Motor_Drive(speed, s_turn);
       return;
   }
+}
+
+uint16_t Line_GetLapCount(void)
+{
+  return s_lap_count;
 }
