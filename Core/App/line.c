@@ -34,6 +34,7 @@ static int8_t s_error;
 static line_state_t s_state;
 
 static uint8_t s_running;
+static uint8_t s_paused;
 static uint8_t s_lost_active;
 static uint8_t s_recover;
 static uint8_t s_recover_center_count;
@@ -171,6 +172,7 @@ void Line_Init(void)
   s_error = 0;
   s_state = LINE_LOST;
   s_running = 0U;
+  s_paused = 0U;
   s_lost_active = 0U;
   s_recover = 0U;
   s_recover_center_count = 0U;
@@ -191,6 +193,7 @@ void Line_Start(void)
   uint8_t raw = line_read_instant();
 
   s_running = 1U;
+  s_paused = 0U;
   s_lost_active = 0U;
   s_recover = 0U;
   s_recover_center_count = 0U;
@@ -214,6 +217,7 @@ void Line_Start(void)
 void Line_Stop(void)
 {
   s_running = 0U;
+  s_paused = 0U;
   s_lost_active = 0U;
   s_recover = 0U;
   s_recover_center_count = 0U;
@@ -226,6 +230,30 @@ void Line_Stop(void)
   s_lap_ref_set = 0U;
   s_lap_cross_count = 0U;
   Motor_Stop();
+}
+
+void Line_PauseDrive(void)
+{
+  s_paused = 1U;
+  Motor_Stop();
+}
+
+void Line_ResumeDrive(void)
+{
+  s_paused = 0U;
+
+  /*
+   * 避障结束刚碰到黑线时，车头通常与黑线有明显夹角。复用循迹模块的
+   * RECOVER：先低速强转，连续几次接近居中后才恢复正常速度。
+   */
+  s_recover = 1U;
+  s_recover_start = HAL_GetTick();
+  s_recover_center_count = 0U;
+}
+
+line_state_t Line_GetState(void)
+{
+  return s_state;
 }
 
 void Line_Update(void)
@@ -268,7 +296,7 @@ void Line_Update(void)
     s_curve_count = 0U;
   }
 
-  if (s_running == 0U)
+  if ((s_running == 0U) || (s_paused != 0U))
   {
     return;
   }

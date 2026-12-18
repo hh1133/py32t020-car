@@ -135,6 +135,15 @@ int main(void)
       Mode_HandleVoice(id);
     }
 
+    /*
+     * 超声波调试提示独立于行驶模式。原模式正在测距时只旁听结果；
+     * 需要播放“滴”时先完成串口发送，再在下一轮启动新的调试测量。
+     */
+    if (Ultrasonic_DebugUpdate(Mode_IsUltrasonicActive()) != 0U)
+    {
+      Voice_SpeakA();
+    }
+
     /* 10ms：模式调度与循迹采样。 */
     if ((now - tick_ctrl) >= 10U)
     {

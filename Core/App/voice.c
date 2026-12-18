@@ -16,6 +16,7 @@ static uint8_t s_len;
 
 /* ASR-PRO 串口接收块按完整字符串比对，发送时不加换行。 */
 static uint8_t s_park_exit_prompt[] = "SPEAK_OUT";
+static uint8_t s_ultrasonic_alert_prompt[] = "SPEAK_A";
 #define VOICE_LAP_MAX 9U
 
 /*
@@ -128,6 +129,21 @@ static Voice_Id_t voice_match(const char *s, uint8_t len)
               (s[6] == 'N'))
              ? VOICE_PARK_IN : VOICE_ID_INVALID;
 
+    case 'U':
+      if ((len == 8U) && (s[1] == 'L') && (s[2] == 'T') &&
+          (s[3] == 'R') && (s[4] == 'A') && (s[5] == '_') &&
+          (s[6] == 'O') && (s[7] == 'N'))
+      {
+        return VOICE_ULTRA_ON;
+      }
+      if ((len == 9U) && (s[1] == 'L') && (s[2] == 'T') &&
+          (s[3] == 'R') && (s[4] == 'A') && (s[5] == '_') &&
+          (s[6] == 'O') && (s[7] == 'F') && (s[8] == 'F'))
+      {
+        return VOICE_ULTRA_OFF;
+      }
+      return VOICE_ID_INVALID;
+
     default:
       return VOICE_ID_INVALID;
   }
@@ -223,6 +239,13 @@ void Voice_SpeakParkExit(void)
 {
   (void)HAL_UART_Transmit(&huart2, s_park_exit_prompt,
                           (uint16_t)(sizeof(s_park_exit_prompt) - 1U),
+                          50U);
+}
+
+void Voice_SpeakA(void)
+{
+  (void)HAL_UART_Transmit(&huart2, s_ultrasonic_alert_prompt,
+                          (uint16_t)(sizeof(s_ultrasonic_alert_prompt) - 1U),
                           50U);
 }
 

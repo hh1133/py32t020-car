@@ -22,6 +22,8 @@
  *     黑线重新出现后先进入 RECOVER 低速强转，车头回正后再恢复正常速度；
  *     主动“停止”不会自动恢复；
  *   - “开始循迹”调用 Line_Start() 立即起步，不做 3 秒延时。
+ *   - 循迹中避障时用 Line_PauseDrive() 暂时交出电机，但采样仍持续；
+ *     绕障完成后用 Line_ResumeDrive() 低速恢复对线，再交还正常循迹。
  *
  * 圈数计数：
  *   - 四路同时压到黑线（LINE_FULL）视为经过一个十字路口；
@@ -150,6 +152,17 @@ void Line_Start(void);
 
 /* 主动退出循迹：硬停，直到下一次 Line_Start。 */
 void Line_Stop(void);
+
+/*
+ * 暂停/恢复循迹对电机的控制，不退出循迹、不重置圈数。
+ * 暂停期间 Line_Update() 仍会更新四路红外的去抖状态，供避障流程找线；
+ * Line_ResumeDrive() 会进入现有的低速 RECOVER 流程把车身重新带回黑线。
+ */
+void Line_PauseDrive(void);
+void Line_ResumeDrive(void);
+
+/* 最近一次去抖后的循迹状态，供循迹中避障判断是否重新看到黑线。 */
+line_state_t Line_GetState(void);
 
 /* 本次循迹开始并完成参考点同步后，已经完整绕过的圈数。 */
 uint16_t Line_GetLapCount(void);

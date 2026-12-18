@@ -6,6 +6,9 @@
 #include "ultrasonic.h"
 #include "servo.h"
 
+/* 工程 Flash 余量很小；模式调度只在原有 10 ms 节拍运行，启用常规优化。 */
+#pragma O2
+
 typedef enum
 {
   FOLLOW_DIR_SETTLE = 0,
@@ -31,7 +34,8 @@ typedef enum
   AVOID_CLEAR_CHECK,
   AVOID_RETURN_TURN,
   AVOID_RETURN_RUN,
-  AVOID_RETURN_STRAIGHTEN
+  AVOID_RETURN_STRAIGHTEN,
+  AVOID_FIND_LINE
 } avoid_state_t;
 
 typedef enum
@@ -611,7 +615,11 @@ static void mode_avoid_begin_clear_check(uint32_t now)
 static void mode_avoid_begin_return(uint32_t now)
 {
   Servo_Center();
-  s_favoid_state = AVOID_RETURN_TURN;
+
+  /* 循迹中避障去主动找黑线；独立避障保持原来的小角度回摆。 */
+  s_favoid_state = (s_mode == MODE_LINE_AVOID)
+                   ? AVOID_FIND_LINE : AVOID_RETURN_TURN;
+
   s_favoid_phase_ms = now;
 }
 
@@ -726,7 +734,15 @@ static void mode_avoid_update(uint32_t now)
       break;
 
     case AVOID_DRIVE:
-      Motor_Drive((int16_t)MODE_AVOID_DRIVE_SPEED, 0);
+      /*
+       * 独立避障照常直行接近。循迹避障也复用本状态监测前方，但不驱动
+       * 电机，正常跟线仍由后面的 Line_Update() 独占控制。
+       */
+      if (s_mode != MODE_LINE_AVOID)
+      {
+        Motor_Drive((int16_t)MODE_AVOID_DRIVE_SPEED, 0);
+      }
+
       if (Ultrasonic_GetSampleCount() != s_favoid_sample_seen)
       {
         s_favoid_sample_seen = Ultrasonic_GetSampleCount();
@@ -748,6 +764,11 @@ static void mode_avoid_update(uint32_t now)
 
         if (s_favoid_obstacle_count >= MODE_AVOID_CONFIRM_SAMPLES)
         {
+          if (s_mode == MODE_LINE_AVOID)
+          {
+            /* 避障期间黑线仍由 Line_Update() 采样，只是不驱动电机。 */
+            Line_PauseDrive();
+          }
           mode_avoid_begin_scan(now);
           break;
         }
@@ -794,15 +815,54 @@ static void mode_avoid_update(uint32_t now)
       {
         s_favoid_state = AVOID_PASS;
         s_favoid_phase_ms = now;
+        s_favoid_sample_seen = Ultrasonic_GetSampleCount();
+        s_favoid_clear_far_count = 0U;
+
+        /* 向左绕出时纸箱在右侧；向右绕出时纸箱在左侧。 */
+        Servo_SetAngle((s_favoid_dir < 0)
+                       ? (uint8_t)MODE_AVOID_SCAN_RIGHT_DEG
+                       : (uint8_t)MODE_AVOID_SCAN_LEFT_DEG);
       }
       break;
 
     case AVOID_PASS:
       Motor_Drive((int16_t)MODE_AVOID_PASS_SPEED, 0);
-      if ((uint32_t)(now - s_favoid_phase_ms) >= MODE_AVOID_PASS_MS)
+
+      /* 先让舵机在朝向纸箱内侧的位置停稳，再开始采信测距。 */
+      if ((uint32_t)(now - s_favoid_phase_ms) < MODE_AVOID_SETTLE_MS)
+      {
+        break;
+      }
+
+      if (Ultrasonic_GetSampleCount() != s_favoid_sample_seen)
+      {
+        s_favoid_sample_seen = Ultrasonic_GetSampleCount();
+
+        if ((Ultrasonic_IsValid() != 0U) &&
+            (Ultrasonic_GetDistanceMm() <= MODE_AVOID_INNER_NEAR_MM))
+        {
+          /* 内侧仍能看到近处纸箱，不能转回。 */
+          s_favoid_clear_far_count = 0U;
+        }
+        else
+        {
+          s_favoid_clear_far_count++;
+        }
+      }
+
+      if ((((uint32_t)(now - s_favoid_phase_ms) >=
+            MODE_AVOID_PASS_MIN_MS) &&
+           (s_favoid_clear_far_count >=
+            MODE_AVOID_CLEAR_CONFIRM_SAMPLES)) ||
+          ((uint32_t)(now - s_favoid_phase_ms) >=
+           MODE_AVOID_PASS_MS))
       {
         s_favoid_state = AVOID_TURN_BACK;
         s_favoid_phase_ms = now;
+      }
+      else
+      {
+        (void)Ultrasonic_Request();
       }
       break;
 
@@ -892,6 +952,35 @@ static void mode_avoid_update(uint32_t now)
       {
         mode_avoid_resume_drive(now);
       }
+      break;
+
+    case AVOID_FIND_LINE:
+      /*
+       * 只由 MODE_LINE_AVOID 进入。避障时偏到纸箱外侧，原黑线就在
+       * 绕行方向的反侧；低速朝 -s_favoid_dir 画弧，横越原线时四路
+       * 红外会重新看到黑色。Line_Update() 在暂停驱动期间仍持续采样，
+       * 所以这里读到的是去抖后的最新状态。
+       */
+      if (Line_GetState() != LINE_LOST)
+      {
+        /* 保持避障辅助已开启；回到正常循迹后继续监测下一个障碍。 */
+        mode_avoid_resume_drive(now);
+        Line_ResumeDrive();
+        break;
+      }
+
+      if ((uint32_t)(now - s_favoid_phase_ms) >=
+          MODE_LINE_AVOID_FIND_TIMEOUT_MS)
+      {
+        /* 找不到线时不能继续盲跑；切回空闲，由驾驶员重新摆车。 */
+        Line_Stop();
+        s_mode = MODE_IDLE;
+        break;
+      }
+
+      Motor_Drive((int16_t)MODE_LINE_AVOID_SEARCH_SPEED,
+                  (int16_t)(-s_favoid_dir *
+                            MODE_LINE_AVOID_SEARCH_TURN_RATE));
       break;
 
     default:
@@ -1553,7 +1642,18 @@ void Mode_Set(Car_Mode_t mode)
     return;
   }
 
-  if (s_mode == MODE_LINE)
+  /*
+   * 若调试提示恰有一次独立测距在途，先取消，避免新模式的采样流程把
+   * 这次旧样本误当成自己的测量结果。原模式自己发起的测量不受影响。
+   */
+  Ultrasonic_CancelDebugRequest();
+
+  if (s_mode == MODE_LINE_AVOID)
+  {
+    mode_avoid_stop();
+  }
+  if (((s_mode == MODE_LINE) || (s_mode == MODE_LINE_AVOID)) &&
+      (mode != MODE_LINE) && (mode != MODE_LINE_AVOID))
   {
     Line_Stop();
   }
@@ -1592,6 +1692,15 @@ void Mode_Set(Car_Mode_t mode)
 
     case MODE_LINE:
       Line_Start();
+      break;
+
+    case MODE_LINE_AVOID:
+      /*
+       * 复用 AVOID_DRIVE 只做前方的超声采样状态；此时 s_mode 是
+       * MODE_LINE_AVOID，mode_avoid_update() 不会从该状态驱动电机。
+       */
+      mode_avoid_resume_drive(HAL_GetTick());
+      Servo_Center();
       break;
 
     case MODE_ARC:
@@ -1643,6 +1752,10 @@ void Mode_Update(void)
       break;
 
     case MODE_LINE:
+      break;
+
+    case MODE_LINE_AVOID:
+      mode_avoid_update(HAL_GetTick());
       break;
 
     case MODE_ARC:
@@ -1744,11 +1857,25 @@ void Mode_HandleVoice(Voice_Id_t id)
       break;
 
     case VOICE_AVOID_ON:
-      Mode_Set(MODE_AVOID);
+      if (s_mode != MODE_LINE_AVOID)
+      {
+        /* 循迹中追加辅助；其他状态仍进入原来的独立避障。 */
+        Mode_Set((s_mode == MODE_LINE) ? MODE_LINE_AVOID : MODE_AVOID);
+      }
       break;
 
     case VOICE_AVOID_OFF:
-      Mode_Set(MODE_IDLE);
+      if ((s_mode == MODE_LINE_AVOID) &&
+          (s_favoid_state == AVOID_DRIVE))
+      {
+        /* 尚未遇到障碍：只取消辅助，循迹本身不中断。 */
+        s_mode = MODE_LINE;
+      }
+      else
+      {
+        /* 独立避障关闭，或绕障途中关闭：安全停车。 */
+        Mode_Set(MODE_IDLE);
+      }
       break;
 
     case VOICE_ORBIT_ON:
@@ -1776,6 +1903,15 @@ void Mode_HandleVoice(Voice_Id_t id)
       }
       break;
 
+    case VOICE_ULTRA_ON:
+      /* 仅开启调试提示；不调用 Mode_Set，不改变当前行驶状态。 */
+      Ultrasonic_DebugSetEnabled(1U);
+      break;
+
+    case VOICE_ULTRA_OFF:
+      Ultrasonic_DebugSetEnabled(0U);
+      break;
+
     default:
       break;
   }
@@ -1792,4 +1928,20 @@ void Mode_SetGear(uint8_t gear)
     gear = 9U;
   }
   s_gear = gear;
+}
+
+uint8_t Mode_IsUltrasonicActive(void)
+{
+  switch (s_mode)
+  {
+    case MODE_LINE_AVOID:
+    case MODE_FOLLOW_DIR:
+    case MODE_FOLLOW_DIST:
+    case MODE_AVOID:
+    case MODE_ORBIT:
+      return 1U;
+
+    default:
+      return 0U;
+  }
 }

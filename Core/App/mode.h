@@ -95,15 +95,17 @@
  * 超声波避障绕行（语音“开启避障”进入）。
  *
  * 没有陀螺仪和编码器，转向、绕行距离仍按时间估算：
- *   直行 -> 确认障碍 -> 扫左右 -> 向空侧弧线转出 -> 前进绕开
- *   -> 向反侧弧线回正 -> 观察内侧确认纸箱已过
+ *   直行 -> 确认障碍 -> 扫左右 -> 向空侧弧线转出
+ *   -> 前进时舵机盯住内侧纸箱，内侧清空后立即向反侧弧线回正
+ *   -> 低速观察内侧确认纸箱已过
  *   -> 小角度向原车道回摆 -> 直行一小段 -> 回正继续直行。
  *
  * 回摆角度小于第一次绕行角度，目标是向原路线靠近而不是精确回线。
  * 内侧确认用于避免固定时间过短或过长；仍假设绕行区域没有第二个障碍物。
  * 下列速度和时长需按实车电池、地面和载重微调。
  */
-#define MODE_AVOID_TRIGGER_MM                600U
+/* 进入前方 23 cm 内并连续确认两次后才扫描绕行，避免过早躲避。 */
+#define MODE_AVOID_TRIGGER_MM                230U
 #define MODE_AVOID_CONFIRM_SAMPLES           2U
 #define MODE_AVOID_SETTLE_MS                 80U
 #define MODE_AVOID_SAMPLE_TIMEOUT_MS         80U
@@ -117,19 +119,49 @@
 #define MODE_AVOID_TURN_RATE                 260
 #define MODE_AVOID_TURN_MS                   550U
 #define MODE_AVOID_PASS_SPEED                280
+/*
+ * 转出后不再无条件直走 1200 ms：舵机转向纸箱所在的内侧，至少走
+ * PASS_MIN_MS 后，只要内侧连续确认已清空就提前回正；PASS_MS 是传感器
+ * 始终给不出清空信号时的最大兜底时间，避免比原流程走得更远。
+ */
+#define MODE_AVOID_PASS_MIN_MS               450U
 #define MODE_AVOID_PASS_MS                   1200U
 
-/* 绕过后朝内侧看：连续测不到 40 cm 内的纸箱，才认为可以回摆。 */
+/*
+ * 反向回正后先朝内侧看并直行：连续测不到 40 cm 内的纸箱才认为可以
+ * 向原车道回摆；CLEAR_MIN_MS 是回正后到下一次转向之间的最短直行间隔，
+ * 避免刚回正就立刻再次转向。仍看到近处纸箱时继续直行，最长等到 MAX_MS。
+ */
 #define MODE_AVOID_INNER_NEAR_MM             400U
 #define MODE_AVOID_CLEAR_CONFIRM_SAMPLES     2U
 #define MODE_AVOID_CLEAR_SPEED               200
-#define MODE_AVOID_CLEAR_MIN_MS              600U
+#define MODE_AVOID_CLEAR_MIN_MS              1600U
 #define MODE_AVOID_CLEAR_MAX_MS              3000U
 
-/* 小角度回摆，不再重复第一次的大角度和长距离。 */
-#define MODE_AVOID_RETURN_TURN_MS            300U
+/*
+ * 小角度回摆，不再重复第一次的大角度和长距离。原 300 ms 的右转靠回
+ * 原车道幅度偏小，实车反馈后增到 400 ms；随后的反向摆正共用这时长。
+ * 右转靠回原车道后，先直行 RETURN_RUN_MS 再左转摆正。
+ */
+#define MODE_AVOID_RETURN_TURN_MS            400U
 #define MODE_AVOID_RETURN_SPEED              220
-#define MODE_AVOID_RETURN_RUN_MS             600U
+#define MODE_AVOID_RETURN_RUN_MS             1500U
+
+/*
+ * 循迹中的避障辅助（循迹时语音“开启避障”进入）。
+ *
+ * 仍然以四路红外循迹为主：前方无遮挡时 Line_Update() 照常驱动电机；
+ * 沿用独立避障的 23 cm / 连续两次确认阈值；确认后暂时由避障流程
+ * 接管电机并保留红外采样。
+ * 纸箱通过后，朝原线所在的一侧低速画弧回找；任意探头重新压到黑线，
+ * 立即由循迹模块接管电机，由其 RECOVER 流程低速摆正后恢复正常循迹；
+ * 避障辅助保持开启，可继续监测后续障碍。
+ *
+ * 独立“开启避障”仍走 MODE_AVOID，不复用这里的找线结束条件。
+ */
+#define MODE_LINE_AVOID_SEARCH_SPEED         180
+#define MODE_LINE_AVOID_SEARCH_TURN_RATE     140
+#define MODE_LINE_AVOID_FIND_TIMEOUT_MS      6000U
 
 /*
  * 超声波环绕障碍（语音“开始环绕障碍”进入）。
@@ -245,6 +277,7 @@ typedef enum
   MODE_IDLE = 0,
   MODE_MANUAL,
   MODE_LINE,
+  MODE_LINE_AVOID,
   MODE_ARC,
   MODE_FOLLOW_DIR,
   MODE_FOLLOW_DIST,
@@ -259,5 +292,11 @@ void Mode_Set(Car_Mode_t mode);
 void Mode_Update(void);
 void Mode_HandleVoice(Voice_Id_t id);
 void Mode_SetGear(uint8_t gear);
+
+/*
+ * 当前模式是否自行控制超声波采样和舵机朝向。
+ * 供独立的调试提示判断能否补发测距请求；它不会改变模式或驱动电机。
+ */
+uint8_t Mode_IsUltrasonicActive(void);
 
 #endif
