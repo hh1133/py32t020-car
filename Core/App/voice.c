@@ -3,7 +3,7 @@
 #include "main.h"
 #include "uart.h"
 
-/* 最长命令 "DIST_OFF" 8 字符，12 给终止符和杂散字节留余量。 */
+/* 最长命令 "ORBIT_OFF" 9 字符，12 给终止符和杂散字节留余量。 */
 #define VOICE_LINE_MAX 12U
 
 static uint8_t s_rx_byte;
@@ -100,6 +100,21 @@ static Voice_Id_t voice_match(const char *s, uint8_t len)
           (s[7] == 'F') && (s[8] == 'F'))
       {
         return VOICE_AVOID_OFF;
+      }
+      return VOICE_ID_INVALID;
+
+    case 'O':
+      if ((len == 8U) && (s[1] == 'R') && (s[2] == 'B') &&
+          (s[3] == 'I') && (s[4] == 'T') && (s[5] == '_') &&
+          (s[6] == 'O') && (s[7] == 'N'))
+      {
+        return VOICE_ORBIT_ON;
+      }
+      if ((len == 9U) && (s[1] == 'R') && (s[2] == 'B') &&
+          (s[3] == 'I') && (s[4] == 'T') && (s[5] == '_') &&
+          (s[6] == 'O') && (s[7] == 'F') && (s[8] == 'F'))
+      {
+        return VOICE_ORBIT_OFF;
       }
       return VOICE_ID_INVALID;
 

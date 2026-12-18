@@ -26,6 +26,8 @@ typedef enum
   VOICE_FOLLOW_DIST_OFF = 0x0D, /* 关闭定距跟随 */
   VOICE_AVOID_ON     = 0x0E,  /* 开启避障 */
   VOICE_AVOID_OFF    = 0x0F,  /* 关闭避障 */
+  VOICE_ORBIT_ON     = 0x10,  /* 开始环绕障碍 */
+  VOICE_ORBIT_OFF    = 0x11,  /* 关闭环绕障碍 */
   VOICE_ID_INVALID  = 0xFF
 } Voice_Id_t;
 

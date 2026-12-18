@@ -5,7 +5,7 @@
 
 #include "voice.h"
 
-/* 模式调度：停车、手动、循迹、弧线转向、方向、定距跟随、避障绕行。 */
+/* 模式调度：停车、手动、循迹、弧线转向、方向、定距跟随、避障、环绕障碍。 */
 
 #define MODE_SPEED_MIN        250
 #define MODE_SPEED_MAX        900
@@ -131,6 +131,82 @@
 #define MODE_AVOID_RETURN_SPEED              220
 #define MODE_AVOID_RETURN_RUN_MS             600U
 
+/*
+ * 超声波环绕障碍（语音“开始环绕障碍”进入）。
+ *
+ * 第一版仍使用单个舵机超声波和定时差速行驶：
+ *   接近纸箱 -> 右转到纸箱前方横向车道 -> 横移到纸箱右侧
+ *   -> 左转对齐纸箱右边并让纸箱位于左侧 -> 连续左转绕过四个箱角
+ *   -> 回到入口横移后的位置 -> 向右转至背对纸箱离开。
+ *
+ * 接近和离开阶段持续测前方；沿内侧行驶时以 120° 斜向监测近距离障碍。
+ * 转向、直行段和角数均按标定时间推进；斜向回波丢失不能证明已经绕好，
+ * 也不能证明发生碰撞，因此不因没收到回波而停车。只有连续测到过近的
+ * 有效回波、接近超时或出口前方有障碍时才停车保护。
+ *
+ * 前两段仍按时间走；从绕完第二角后的直行段开始，如果 120° 方向先稳定
+ * 看到纸箱、后来连续丢失，就提前准备转入下一角，避免固定时间走得过远。
+ * 斜波束会在到达箱角前先离开箱边，所以丢失后仍直行 LEAD_MS 补偿距离。
+ * 若整个直行段没有建立过内侧目标，则仍用该段的 *_MS 作为兜底时间。
+ *
+ * 入口对齐和四个角的左转分别保存时间，便于单独校正某个角的角度；
+ * 这些仍是定时开环转弯，不代表精确 90°。第四角完成左转后，先沿当前
+ * 方向直行 EXIT_GAP_MS，再右转驶离，避免两个反向转弯紧挨在一起。
+ *
+ * 当前没有陀螺仪和编码器。下面所有 *_MS 都要按实车电池、地面、纸箱
+ * 大小和摆放位置标定。若车还没到角或已经越过，只改对应的那一段。
+ */
+#define MODE_ORBIT_APPROACH_SPEED             200
+#define MODE_ORBIT_APPROACH_MAX_MS            8000U
+#define MODE_ORBIT_APPROACH_TRIGGER_MM        380U
+#define MODE_ORBIT_APPROACH_CONFIRM_SAMPLES   2U
+#define MODE_ORBIT_APPROACH_CHECK_TRIES       3U
+#define MODE_ORBIT_ENTRY_SAFE_MIN_MM          140U
+#define MODE_ORBIT_ENTRY_MAX_MM               600U
+
+#define MODE_ORBIT_SETTLE_MS                  100U
+#define MODE_ORBIT_SAMPLE_TIMEOUT_MS          80U
+#define MODE_ORBIT_INNER_LEFT_DEG             120U
+#define MODE_ORBIT_INNER_PRESENT_MIN_MM       60U
+#define MODE_ORBIT_INNER_PRESENT_MAX_MM       1000U
+#define MODE_ORBIT_INNER_TURN_FROM_LEG        2U
+#define MODE_ORBIT_INNER_MIN_RUN_MS           250U
+#define MODE_ORBIT_INNER_LOST_SAMPLES         3U
+#define MODE_ORBIT_INNER_TURN_LEAD_MS         250U
+
+#define MODE_ORBIT_TURN_SPEED                 360
+#define MODE_ORBIT_TURN_RATE                  260
+#define MODE_ORBIT_ENTRY_TURN_MS              550U
+#define MODE_ORBIT_ALIGN_TURN_MS              550U
+#define MODE_ORBIT_CORNER1_TURN_MS            550U
+/* 第二角实车反馈原 550 ms 明显不足 90°，先用 700 ms 试标定。 */
+#define MODE_ORBIT_CORNER2_TURN_MS            700U
+#define MODE_ORBIT_CORNER3_TURN_MS            550U
+/* 第四角也是同一种左转弧线，先按第二角的试验值 700 ms 测试。 */
+#define MODE_ORBIT_CORNER4_TURN_MS            700U
+#define MODE_ORBIT_EXIT_TURN_MS               550U
+
+#define MODE_ORBIT_SIDE_SPEED                 240
+/* 入口右转后先横向走这一段，再左转对齐纸箱右侧。 */
+#define MODE_ORBIT_ENTRY_CROSS_MS             400U
+/*
+ * 对齐后依次沿纸箱右、上、左、下四条边行驶。
+ * 理想闭环时第一条与第三条相近、第二条与第四条相近，仍分别保留微调。
+ */
+#define MODE_ORBIT_SIDE_MS_FIRST              1400U
+#define MODE_ORBIT_SIDE_MS_SECOND             1400U
+#define MODE_ORBIT_SIDE_MS_THIRD              1400U
+#define MODE_ORBIT_SIDE_MS_FOURTH             1400U
+/* 第四角左转结束后，直行这么久再执行出口右转。 */
+#define MODE_ORBIT_EXIT_GAP_MS                300U
+
+#define MODE_ORBIT_SIDE_TOO_CLOSE_MM          120U
+#define MODE_ORBIT_SIDE_CLOSE_SAMPLES         2U
+
+#define MODE_ORBIT_EXIT_SPEED                 220
+#define MODE_ORBIT_EXIT_STOP_MM               180U
+#define MODE_ORBIT_EXIT_CONFIRM_SAMPLES       2U
+
 typedef enum
 {
   MODE_IDLE = 0,
@@ -140,6 +216,7 @@ typedef enum
   MODE_FOLLOW_DIR,
   MODE_FOLLOW_DIST,
   MODE_AVOID,
+  MODE_ORBIT,
   MODE_COUNT
 } Car_Mode_t;
 

@@ -34,6 +34,23 @@ typedef enum
   AVOID_RETURN_STRAIGHTEN
 } avoid_state_t;
 
+typedef enum
+{
+  ORBIT_APPROACH_DRIVE = 0,
+  ORBIT_APPROACH_SETTLE,
+  ORBIT_APPROACH_CHECK,
+  ORBIT_ENTRY_TURN,
+  ORBIT_ENTRY_CROSS,
+  ORBIT_ENTRY_ALIGN_TURN,
+  ORBIT_SIDE,
+  ORBIT_CORNER_TURN,
+  ORBIT_EXIT_GAP,
+  ORBIT_EXIT_TURN,
+  ORBIT_EXIT_SETTLE,
+  ORBIT_EXIT_DRIVE,
+  ORBIT_FAULT
+} orbit_state_t;
+
 typedef struct
 {
   uint16_t distance_mm;
@@ -75,6 +92,44 @@ static uint16_t s_favoid_right_mm;
 static int8_t s_favoid_dir;
 static int8_t s_favoid_last_dir;
 static uint8_t s_favoid_clear_far_count;
+
+static orbit_state_t s_forbit_state;
+static uint32_t s_forbit_phase_ms;
+static uint32_t s_forbit_sample_seen;
+static uint8_t s_forbit_obstacle_count;
+static uint8_t s_forbit_close_count;
+static uint8_t s_forbit_approach_check_tries;
+static uint8_t s_forbit_corner_count;
+static uint8_t s_forbit_leg;
+static uint8_t s_forbit_inner_seen;
+static uint8_t s_forbit_inner_lost_count;
+static uint32_t s_forbit_inner_lost_ms;
+
+static const uint16_t s_orbit_side_ms[4] =
+{
+  MODE_ORBIT_SIDE_MS_FIRST,
+  MODE_ORBIT_SIDE_MS_SECOND,
+  MODE_ORBIT_SIDE_MS_THIRD,
+  MODE_ORBIT_SIDE_MS_FOURTH
+};
+
+static uint16_t mode_orbit_corner_turn_ms(uint8_t corner_index)
+{
+  switch (corner_index)
+  {
+    case 0U:
+      return (uint16_t)MODE_ORBIT_CORNER1_TURN_MS;
+
+    case 1U:
+      return (uint16_t)MODE_ORBIT_CORNER2_TURN_MS;
+
+    case 2U:
+      return (uint16_t)MODE_ORBIT_CORNER3_TURN_MS;
+
+    default:
+      return (uint16_t)MODE_ORBIT_CORNER4_TURN_MS;
+  }
+}
 
 static int16_t mode_gear_speed(uint8_t gear)
 {
@@ -831,6 +886,470 @@ static void mode_avoid_update(uint32_t now)
   }
 }
 
+static void mode_orbit_stop(void)
+{
+  s_forbit_state = ORBIT_APPROACH_DRIVE;
+  s_forbit_phase_ms = 0U;
+  s_forbit_sample_seen = 0U;
+  s_forbit_obstacle_count = 0U;
+  s_forbit_close_count = 0U;
+  s_forbit_approach_check_tries = 0U;
+  s_forbit_corner_count = 0U;
+  s_forbit_leg = 0U;
+  s_forbit_inner_seen = 0U;
+  s_forbit_inner_lost_count = 0U;
+  s_forbit_inner_lost_ms = 0U;
+
+  Motor_Stop();
+  Servo_Center();
+}
+
+static void mode_orbit_start(uint32_t now)
+{
+  mode_orbit_stop();
+  s_forbit_state = ORBIT_APPROACH_DRIVE;
+  s_forbit_phase_ms = now;
+  s_forbit_sample_seen = Ultrasonic_GetSampleCount();
+}
+
+static void mode_orbit_fault(uint32_t now)
+{
+  s_forbit_state = ORBIT_FAULT;
+  s_forbit_phase_ms = now;
+  s_forbit_obstacle_count = 0U;
+  s_forbit_close_count = 0U;
+
+  Motor_Stop();
+  Servo_Center();
+}
+
+static void mode_orbit_begin_side(uint8_t leg, uint32_t now)
+{
+  if (leg >= 4U)
+  {
+    leg = 3U;
+  }
+
+  s_forbit_state = ORBIT_SIDE;
+  s_forbit_phase_ms = now;
+  s_forbit_leg = leg;
+  s_forbit_sample_seen = Ultrasonic_GetSampleCount();
+  s_forbit_close_count = 0U;
+  s_forbit_inner_seen = 0U;
+  s_forbit_inner_lost_count = 0U;
+  s_forbit_inner_lost_ms = 0U;
+
+  Servo_SetAngle((uint8_t)MODE_ORBIT_INNER_LEFT_DEG);
+  Motor_Stop();
+}
+
+static void mode_orbit_begin_corner(uint32_t now)
+{
+  s_forbit_state = ORBIT_CORNER_TURN;
+  s_forbit_phase_ms = now;
+  s_forbit_close_count = 0U;
+
+  Servo_SetAngle((uint8_t)MODE_ORBIT_INNER_LEFT_DEG);
+}
+
+static void mode_orbit_begin_exit(uint32_t now)
+{
+  s_forbit_state = ORBIT_EXIT_TURN;
+  s_forbit_phase_ms = now;
+  s_forbit_close_count = 0U;
+
+  Motor_Stop();
+  Servo_Center();
+}
+
+static void mode_orbit_begin_exit_gap(uint32_t now)
+{
+  s_forbit_state = ORBIT_EXIT_GAP;
+  s_forbit_phase_ms = now;
+  s_forbit_sample_seen = Ultrasonic_GetSampleCount();
+  s_forbit_close_count = 0U;
+
+  Motor_Stop();
+}
+
+static void mode_orbit_finish_approach_check(uint8_t valid,
+                                             uint16_t distance_mm,
+                                             uint32_t now)
+{
+  if ((valid != 0U) &&
+      (distance_mm < (uint16_t)MODE_ORBIT_ENTRY_SAFE_MIN_MM))
+  {
+    mode_orbit_fault(now);
+    return;
+  }
+
+  if ((valid != 0U) &&
+      (distance_mm <= (uint16_t)MODE_ORBIT_ENTRY_MAX_MM))
+  {
+    s_forbit_approach_check_tries = 0U;
+    s_forbit_corner_count = 0U;
+    s_forbit_state = ORBIT_ENTRY_TURN;
+    s_forbit_phase_ms = now;
+    Servo_SetAngle((uint8_t)MODE_ORBIT_INNER_LEFT_DEG);
+    return;
+  }
+
+  if ((uint8_t)(s_forbit_approach_check_tries + 1U) >=
+      MODE_ORBIT_APPROACH_CHECK_TRIES)
+  {
+    mode_orbit_fault(now);
+    return;
+  }
+
+  s_forbit_approach_check_tries++;
+  s_forbit_state = ORBIT_APPROACH_SETTLE;
+  s_forbit_phase_ms = now;
+  s_forbit_sample_seen = Ultrasonic_GetSampleCount();
+}
+
+static void mode_orbit_finish_corner(uint32_t now)
+{
+  if (s_forbit_corner_count < 4U)
+  {
+    s_forbit_corner_count++;
+  }
+
+  if (s_forbit_corner_count >= 4U)
+  {
+    mode_orbit_begin_exit_gap(now);
+  }
+  else
+  {
+    mode_orbit_begin_side(s_forbit_corner_count, now);
+  }
+}
+
+static void mode_orbit_update(uint32_t now)
+{
+  uint8_t valid;
+  uint16_t distance_mm;
+
+  switch (s_forbit_state)
+  {
+    case ORBIT_APPROACH_DRIVE:
+      if ((uint32_t)(now - s_forbit_phase_ms) >=
+          MODE_ORBIT_APPROACH_MAX_MS)
+      {
+        mode_orbit_fault(now);
+        break;
+      }
+
+      Motor_Drive((int16_t)MODE_ORBIT_APPROACH_SPEED, 0);
+
+      if (Ultrasonic_GetSampleCount() != s_forbit_sample_seen)
+      {
+        s_forbit_sample_seen = Ultrasonic_GetSampleCount();
+        valid = Ultrasonic_IsValid();
+        distance_mm = Ultrasonic_GetDistanceMm();
+
+        if ((valid != 0U) &&
+            (distance_mm <= (uint16_t)MODE_ORBIT_ENTRY_SAFE_MIN_MM))
+        {
+          if (s_forbit_close_count < 0xFFU)
+          {
+            s_forbit_close_count++;
+          }
+        }
+        else
+        {
+          s_forbit_close_count = 0U;
+        }
+
+        if ((valid != 0U) &&
+            (distance_mm >= (uint16_t)MODE_ORBIT_ENTRY_SAFE_MIN_MM) &&
+            (distance_mm <= (uint16_t)MODE_ORBIT_APPROACH_TRIGGER_MM))
+        {
+          if (s_forbit_obstacle_count < 0xFFU)
+          {
+            s_forbit_obstacle_count++;
+          }
+        }
+        else
+        {
+          s_forbit_obstacle_count = 0U;
+        }
+
+        if (s_forbit_close_count >=
+            MODE_ORBIT_APPROACH_CONFIRM_SAMPLES)
+        {
+          mode_orbit_fault(now);
+          break;
+        }
+
+        if (s_forbit_obstacle_count >=
+            MODE_ORBIT_APPROACH_CONFIRM_SAMPLES)
+        {
+          Motor_Stop();
+          s_forbit_state = ORBIT_APPROACH_SETTLE;
+          s_forbit_phase_ms = now;
+          s_forbit_sample_seen = Ultrasonic_GetSampleCount();
+          break;
+        }
+      }
+
+      (void)Ultrasonic_Request();
+      break;
+
+    case ORBIT_APPROACH_SETTLE:
+      Motor_Stop();
+      if ((uint32_t)(now - s_forbit_phase_ms) >=
+          MODE_ORBIT_SETTLE_MS)
+      {
+        s_forbit_sample_seen = Ultrasonic_GetSampleCount();
+        if (Ultrasonic_Request() != 0U)
+        {
+          s_forbit_state = ORBIT_APPROACH_CHECK;
+          s_forbit_phase_ms = now;
+        }
+      }
+      break;
+
+    case ORBIT_APPROACH_CHECK:
+      Motor_Stop();
+      if (Ultrasonic_GetSampleCount() != s_forbit_sample_seen)
+      {
+        s_forbit_sample_seen = Ultrasonic_GetSampleCount();
+        mode_orbit_finish_approach_check(Ultrasonic_IsValid(),
+                                         Ultrasonic_GetDistanceMm(), now);
+      }
+      else if ((uint32_t)(now - s_forbit_phase_ms) >=
+               MODE_ORBIT_SAMPLE_TIMEOUT_MS)
+      {
+        mode_orbit_finish_approach_check(0U, ULTRA_NO_ECHO_MM, now);
+      }
+      break;
+
+    case ORBIT_ENTRY_TURN:
+      Motor_Drive((int16_t)MODE_ORBIT_TURN_SPEED,
+                  (int16_t)MODE_ORBIT_TURN_RATE);
+      if ((uint32_t)(now - s_forbit_phase_ms) >=
+          MODE_ORBIT_ENTRY_TURN_MS)
+      {
+        Motor_Stop();
+        s_forbit_state = ORBIT_ENTRY_CROSS;
+        s_forbit_phase_ms = now;
+      }
+      break;
+
+    case ORBIT_ENTRY_CROSS:
+      Motor_Drive((int16_t)MODE_ORBIT_SIDE_SPEED, 0);
+      if ((uint32_t)(now - s_forbit_phase_ms) >=
+          MODE_ORBIT_ENTRY_CROSS_MS)
+      {
+        Motor_Stop();
+        s_forbit_state = ORBIT_ENTRY_ALIGN_TURN;
+        s_forbit_phase_ms = now;
+      }
+      break;
+
+    case ORBIT_ENTRY_ALIGN_TURN:
+      Motor_Drive((int16_t)MODE_ORBIT_TURN_SPEED,
+                  -(int16_t)MODE_ORBIT_TURN_RATE);
+      if ((uint32_t)(now - s_forbit_phase_ms) >=
+          MODE_ORBIT_ALIGN_TURN_MS)
+      {
+        Motor_Stop();
+        s_forbit_corner_count = 0U;
+        mode_orbit_begin_side(0U, now);
+      }
+      break;
+
+    case ORBIT_SIDE:
+      Motor_Drive((int16_t)MODE_ORBIT_SIDE_SPEED, 0);
+
+      if (Ultrasonic_GetSampleCount() != s_forbit_sample_seen)
+      {
+        s_forbit_sample_seen = Ultrasonic_GetSampleCount();
+        valid = Ultrasonic_IsValid();
+        distance_mm = Ultrasonic_GetDistanceMm();
+
+        if ((valid != 0U) &&
+            (distance_mm <= (uint16_t)MODE_ORBIT_SIDE_TOO_CLOSE_MM))
+        {
+          if (s_forbit_close_count < 0xFFU)
+          {
+            s_forbit_close_count++;
+          }
+        }
+        else
+        {
+          s_forbit_close_count = 0U;
+        }
+
+        if (s_forbit_close_count >= MODE_ORBIT_SIDE_CLOSE_SAMPLES)
+        {
+          mode_orbit_fault(now);
+          break;
+        }
+
+        if ((valid != 0U) &&
+            (distance_mm >=
+             (uint16_t)MODE_ORBIT_INNER_PRESENT_MIN_MM) &&
+            (distance_mm <=
+             (uint16_t)MODE_ORBIT_INNER_PRESENT_MAX_MM))
+        {
+          s_forbit_inner_seen = 1U;
+          s_forbit_inner_lost_count = 0U;
+        }
+        else if ((s_forbit_inner_seen != 0U) &&
+                 ((uint32_t)(now - s_forbit_phase_ms) >=
+                  MODE_ORBIT_INNER_MIN_RUN_MS))
+        {
+          if (s_forbit_inner_lost_count < 0xFFU)
+          {
+            s_forbit_inner_lost_count++;
+          }
+
+          if (s_forbit_inner_lost_count ==
+              MODE_ORBIT_INNER_LOST_SAMPLES)
+          {
+            s_forbit_inner_lost_ms = now;
+          }
+        }
+      }
+
+      if (((uint32_t)(now - s_forbit_phase_ms) >=
+           s_orbit_side_ms[s_forbit_leg]) ||
+          ((s_forbit_leg >= MODE_ORBIT_INNER_TURN_FROM_LEG) &&
+           (s_forbit_inner_seen != 0U) &&
+           (s_forbit_inner_lost_count >=
+            MODE_ORBIT_INNER_LOST_SAMPLES) &&
+           ((uint32_t)(now - s_forbit_inner_lost_ms) >=
+            MODE_ORBIT_INNER_TURN_LEAD_MS)))
+      {
+        Motor_Stop();
+        mode_orbit_begin_corner(now);
+      }
+      else
+      {
+        (void)Ultrasonic_Request();
+      }
+      break;
+
+    case ORBIT_CORNER_TURN:
+      Motor_Drive((int16_t)MODE_ORBIT_TURN_SPEED,
+                  -(int16_t)MODE_ORBIT_TURN_RATE);
+      if ((uint32_t)(now - s_forbit_phase_ms) >=
+          mode_orbit_corner_turn_ms(s_forbit_corner_count))
+      {
+        Motor_Stop();
+        mode_orbit_finish_corner(now);
+      }
+      break;
+
+    case ORBIT_EXIT_GAP:
+      Motor_Drive((int16_t)MODE_ORBIT_SIDE_SPEED, 0);
+
+      if (Ultrasonic_GetSampleCount() != s_forbit_sample_seen)
+      {
+        s_forbit_sample_seen = Ultrasonic_GetSampleCount();
+        valid = Ultrasonic_IsValid();
+        distance_mm = Ultrasonic_GetDistanceMm();
+
+        if ((valid != 0U) &&
+            (distance_mm <= (uint16_t)MODE_ORBIT_SIDE_TOO_CLOSE_MM))
+        {
+          if (s_forbit_close_count < 0xFFU)
+          {
+            s_forbit_close_count++;
+          }
+        }
+        else
+        {
+          s_forbit_close_count = 0U;
+        }
+
+        if (s_forbit_close_count >= MODE_ORBIT_SIDE_CLOSE_SAMPLES)
+        {
+          mode_orbit_fault(now);
+          break;
+        }
+      }
+
+      if ((uint32_t)(now - s_forbit_phase_ms) >=
+          MODE_ORBIT_EXIT_GAP_MS)
+      {
+        Motor_Stop();
+        mode_orbit_begin_exit(now);
+      }
+      else
+      {
+        (void)Ultrasonic_Request();
+      }
+      break;
+
+    case ORBIT_EXIT_TURN:
+      Motor_Drive((int16_t)MODE_ORBIT_TURN_SPEED,
+                  (int16_t)MODE_ORBIT_TURN_RATE);
+      if ((uint32_t)(now - s_forbit_phase_ms) >=
+          MODE_ORBIT_EXIT_TURN_MS)
+      {
+        Motor_Stop();
+        s_forbit_state = ORBIT_EXIT_SETTLE;
+        s_forbit_phase_ms = now;
+      }
+      break;
+
+    case ORBIT_EXIT_SETTLE:
+      Motor_Stop();
+      if ((uint32_t)(now - s_forbit_phase_ms) >=
+          MODE_ORBIT_SETTLE_MS)
+      {
+        s_forbit_state = ORBIT_EXIT_DRIVE;
+        s_forbit_phase_ms = now;
+        s_forbit_sample_seen = Ultrasonic_GetSampleCount();
+        s_forbit_close_count = 0U;
+      }
+      break;
+
+    case ORBIT_EXIT_DRIVE:
+      Motor_Drive((int16_t)MODE_ORBIT_EXIT_SPEED, 0);
+
+      if (Ultrasonic_GetSampleCount() != s_forbit_sample_seen)
+      {
+        s_forbit_sample_seen = Ultrasonic_GetSampleCount();
+        valid = Ultrasonic_IsValid();
+        distance_mm = Ultrasonic_GetDistanceMm();
+
+        if ((valid != 0U) &&
+            (distance_mm <= (uint16_t)MODE_ORBIT_EXIT_STOP_MM))
+        {
+          if (s_forbit_close_count < 0xFFU)
+          {
+            s_forbit_close_count++;
+          }
+        }
+        else
+        {
+          s_forbit_close_count = 0U;
+        }
+
+        if (s_forbit_close_count >=
+            MODE_ORBIT_EXIT_CONFIRM_SAMPLES)
+        {
+          mode_orbit_fault(now);
+          break;
+        }
+      }
+
+      (void)Ultrasonic_Request();
+      break;
+
+    case ORBIT_FAULT:
+      Motor_Stop();
+      break;
+
+    default:
+      mode_orbit_fault(now);
+      break;
+  }
+}
+
 void Mode_Init(void)
 {
   s_mode = MODE_IDLE;
@@ -867,6 +1386,15 @@ void Mode_Init(void)
   s_favoid_last_dir = 1;
   s_favoid_clear_far_count = 0U;
 
+  s_forbit_state = ORBIT_APPROACH_DRIVE;
+  s_forbit_phase_ms = 0U;
+  s_forbit_sample_seen = 0U;
+  s_forbit_obstacle_count = 0U;
+  s_forbit_close_count = 0U;
+  s_forbit_approach_check_tries = 0U;
+  s_forbit_corner_count = 0U;
+  s_forbit_leg = 0U;
+
   Servo_Init();
   Ultrasonic_Init();
   Motor_Stop();
@@ -896,6 +1424,10 @@ void Mode_Set(Car_Mode_t mode)
   if ((s_mode == MODE_AVOID) && (mode != MODE_AVOID))
   {
     mode_avoid_stop();
+  }
+  if ((s_mode == MODE_ORBIT) && (mode != MODE_ORBIT))
+  {
+    mode_orbit_stop();
   }
 
   s_mode = mode;
@@ -932,6 +1464,11 @@ void Mode_Set(Car_Mode_t mode)
     case MODE_AVOID:
       now = HAL_GetTick();
       mode_avoid_start(now);
+      break;
+
+    case MODE_ORBIT:
+      now = HAL_GetTick();
+      mode_orbit_start(now);
       break;
 
     default:
@@ -974,6 +1511,10 @@ void Mode_Update(void)
 
     case MODE_AVOID:
       mode_avoid_update(HAL_GetTick());
+      break;
+
+    case MODE_ORBIT:
+      mode_orbit_update(HAL_GetTick());
       break;
 
     default:
@@ -1051,6 +1592,21 @@ void Mode_HandleVoice(Voice_Id_t id)
 
     case VOICE_AVOID_OFF:
       Mode_Set(MODE_IDLE);
+      break;
+
+    case VOICE_ORBIT_ON:
+      if ((s_mode == MODE_IDLE) ||
+          ((s_mode == MODE_ORBIT) && (s_forbit_state == ORBIT_FAULT)))
+      {
+        Mode_Set(MODE_ORBIT);
+      }
+      break;
+
+    case VOICE_ORBIT_OFF:
+      if (s_mode == MODE_ORBIT)
+      {
+        Mode_Set(MODE_IDLE);
+      }
       break;
 
     default:
